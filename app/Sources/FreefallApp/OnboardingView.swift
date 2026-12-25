@@ -27,6 +27,7 @@ struct OnboardingView: View {
     @ViewState var guideTask: Task<Void, Never>?
     @ViewState var launchAtLogin = false
     @ViewState var launchNote: String?
+    @ViewState var openedPermissionPane: String?
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var scheme
     @Environment(\.onboardingStatic) var isStatic
@@ -419,7 +420,7 @@ struct OnboardingView: View {
             }
         }
         if grantedCount < 3 {
-            Text("Not now? Continue, and turn them on later in Settings > Privacy. If macOS asks to quit and reopen, setup comes back here.")
+            Text("\(CoraProduct.name) opens the matching System Settings page and points at the switch. Not now? Continue, and turn them on later in Settings > Privacy. If macOS asks to quit and reopen, setup comes back here.")
                 .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -481,18 +482,25 @@ struct OnboardingView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(current ? OB.action : OB.line, lineWidth: current ? 2 : 1))
     }
 
-    /// When System Settings is open on a missing permission, point at the switch.
+    /// Open the next missing permission page and point at the switch.
     func watchPermissionGuide() {
         guard !isStatic, flow.step == .permissions else {
             PermissionGuideController.shared.stop()
+            openedPermissionPane = nil
             return
         }
         let panes = ["Privacy_Accessibility", "Privacy_ScreenCapture", "Privacy_Microphone"]
         guard let pane = zip(panes, grants).first(where: { !$0.1 })?.0 else {
             PermissionGuideController.shared.stop()
+            openedPermissionPane = nil
             return
         }
-        PermissionGuideController.shared.follow(pane: pane) { PermissionGuideLocator.granted(pane) }
+        if openedPermissionPane != pane {
+            openedPermissionPane = pane
+            PermissionsModel.open(pane)
+        } else {
+            PermissionGuideController.shared.follow(pane: pane) { PermissionGuideLocator.granted(pane) }
+        }
     }
 
     var micNote: String? {

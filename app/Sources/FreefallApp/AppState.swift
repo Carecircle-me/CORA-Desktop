@@ -1123,7 +1123,7 @@ final class AppState: ObservableObject {
         guard !t.isEmpty else { return }
         // Name a missing permission now, instead of sending a request no frame can follow.
         if let problem = checkReadiness(for: .typed) {
-            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            suggestMissingPermission(problem)
             return  // the draft stays, so the request can be sent again once it is fixed
         }
         if let session, status == .connected, disclosureAccepted {
@@ -1437,7 +1437,7 @@ final class AppState: ObservableObject {
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         // A denied microphone records silence: say so instead of showing Listening.
         if let problem = checkReadiness(for: .spoken) {
-            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            suggestMissingPermission(problem)
             return
         }
         if session == nil || status != .connected { connect() }
@@ -1495,6 +1495,13 @@ final class AppState: ObservableObject {
         overlay.model.set(state: state, text: n.short)
         overlay.model.say(n.full)
         showProblem(n.full)
+    }
+
+    /// Name the missing grant, then open that System Settings page and point at the switch.
+    func suggestMissingPermission(_ problem: InputReadiness.Problem) {
+        notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+        guard CoraProduct.isDesktop, let pane = InputReadiness.pane(for: problem) else { return }
+        PermissionsModel.open(pane)
     }
 
     /// The connection dropped: say so, and try again by itself on the

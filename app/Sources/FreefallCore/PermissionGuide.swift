@@ -24,7 +24,7 @@ public enum PermissionGuide {
                 pane: pane,
                 title: "Turn on \(appName)",
                 steps: [
-                    "System Settings is open on Accessibility.",
+                    "System Settings is open on \(ControlPermission.page()).",
                     "Find \(appName) in the list.",
                     "Turn the switch on. If macOS asks, confirm with your password or Touch ID.",
                 ]
@@ -52,6 +52,15 @@ public enum PermissionGuide {
         default:
             return nil
         }
+    }
+
+    /// The row to outline, or the switch column when the app row is not readable yet.
+    public static func highlight(window: CGRect, row: CGRect?) -> CGRect {
+        if let row, row.width > 8, row.height > 8 {
+            return row.insetBy(dx: -6, dy: -4)
+        }
+        let tip = tip(window: window, row: nil)
+        return CGRect(x: tip.x - 28, y: tip.y - 16, width: 56, height: 32)
     }
 
     /// Pointer hotspot in the same global points as `window` and `row`.

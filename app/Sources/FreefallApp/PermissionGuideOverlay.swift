@@ -47,12 +47,14 @@ final class PermissionGuideController {
         guard let script = PermissionGuide.script(pane: pane, appName: CoraProduct.name) else { return stop() }
         let row = PermissionGuideLocator.row(named: CoraProduct.name)
         let tip = PermissionGuide.tip(window: window, row: row)
+        let highlight = PermissionGuide.highlight(window: window, row: row)
         let screen = PermissionGuideLocator.screen(containing: window)
         let card = CGSize(width: 300, height: row == nil ? 168 : 148)
         let cardOrigin = PermissionGuide.cardOrigin(window: window, tip: tip, card: card, screen: screen)
         model.script = script
         model.foundRow = row != nil
         model.tip = tip
+        model.highlight = highlight
         model.cardOrigin = cardOrigin
         model.cardSize = card
         model.screen = screen
@@ -83,6 +85,7 @@ final class PermissionGuideModel: ObservableObject {
     @Published var script = PermissionGuide.Script(pane: "", title: "", steps: [])
     @Published var foundRow = false
     @Published var tip = CGPoint.zero
+    @Published var highlight = CGRect.zero
     @Published var cardOrigin = CGPoint.zero
     @Published var cardSize = CGSize(width: 300, height: 148)
     @Published var screen = CGRect.zero
@@ -95,8 +98,14 @@ struct PermissionGuideView: View {
     var body: some View {
         let localTip = local(model.tip)
         let localCard = local(model.cardOrigin)
+        let localHighlight = localRect(model.highlight)
         ZStack(alignment: .topLeading) {
             Color.clear
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.accentColor, lineWidth: 3)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.18)))
+                .frame(width: localHighlight.width, height: localHighlight.height)
+                .offset(x: localHighlight.minX, y: localHighlight.minY)
             card(script: model.script, foundRow: model.foundRow)
                 .frame(width: model.cardSize.width, height: model.cardSize.height, alignment: .topLeading)
                 .offset(x: localCard.x, y: localCard.y)
@@ -143,6 +152,10 @@ struct PermissionGuideView: View {
     /// Global AppKit points to this panel's top-left local points.
     func local(_ p: CGPoint) -> CGPoint {
         CGPoint(x: p.x - model.screen.minX, y: model.screen.maxY - p.y)
+    }
+
+    func localRect(_ r: CGRect) -> CGRect {
+        CGRect(x: r.minX - model.screen.minX, y: model.screen.maxY - r.maxY, width: r.width, height: r.height)
     }
 }
 

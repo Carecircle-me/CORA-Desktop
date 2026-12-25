@@ -134,6 +134,17 @@ public enum InputReadiness {
         problems(p, for: input, controlName: controlName, page: page).first
     }
 
+    /// System Settings pane for a missing grant. Nil when opening Settings cannot help.
+    public static func pane(for problem: Problem) -> String? {
+        switch problem.id {
+        case "screen-recording": return "Privacy_ScreenCapture"
+        case "accessibility": return "Privacy_Accessibility"
+        case "microphone":
+            return problem.full.contains("restricted") ? nil : "Privacy_Microphone"
+        default: return nil
+        }
+    }
+
     // MARK: - Status file for `freefall-client doctor`
 
     /// What the app found, written to Application Support so `freefall-client doctor`
