@@ -1231,9 +1231,10 @@ class Session:
             ):
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
         # Instant commands ("scroll down", "next tab", ...) run without a model.
-        # A task re-activated from the list or sent to a named provider is
-        # always planned by the model.
-        if routine is None and key is None and provider is None:
+        # A re-activated CORA task may be an instant command (for example
+        # "open WhatsApp"), so let it match before falling through to start_cora.
+        # A task sent to a named provider is always planned by the model.
+        if routine is None and provider is None and (key is None or _cora(self.cfg.provider)):
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")

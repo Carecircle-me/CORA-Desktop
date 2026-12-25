@@ -763,7 +763,7 @@ public final class ClientSession {
         // Stop (and any later halt) wins: a transcript that finishes afterwards
         // must not resume input or start a new task.
         guard generation == gen, !stopped, !closed, !takeoverPending, awaitingSpeech,
-              e.utterance_id == utteranceID else { return }
+              e.utterance_id == nil || e.utterance_id == utteranceID else { return }
         utteranceID = nil
         recognition = nil
         guard !text.isEmpty else {
@@ -1183,13 +1183,13 @@ public final class ClientSession {
                     // Match before taking the buffer. A delayed failure for A
                     // must never transcribe B, even after Stop and resume.
                     guard !stopped, !takeoverPending, awaitingSpeech, recognition == nil,
-                          e.utterance_id == utteranceID else { return }
+                          e.utterance_id == nil || e.utterance_id == utteranceID else { return }
                     let pcm = talk.take()
                     if !pcm.isEmpty {
                         let gen = generation
                         recognition = Task { @MainActor [weak self] in
                             guard let self, !Task.isCancelled, self.generation == gen,
-                                  self.utteranceID == e.utterance_id else { return }
+                                  e.utterance_id == nil || self.utteranceID == e.utterance_id else { return }
                             await self.transcribeOnDevice(pcm, after: e, generation: gen)
                         }
                         return

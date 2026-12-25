@@ -148,6 +148,8 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
             guard mode != oldValue else { return }
+            // Live was on before the mode change: remember it so the new session restores it.
+            let resumeLive = live || wantsLive
             invalidateInput()
             if let active = session {
                 active.close()
@@ -157,6 +159,7 @@ final class AppState: ObservableObject {
                 // The mode is fixed per session, so open a new one now. Waiting
                 // for the next request left the app "Not connected", and
                 // Live, which sends none, streaming its open mic to nothing.
+                if resumeLive { wantsLive = true }
                 connect()
             }
         }
@@ -830,8 +833,13 @@ final class AppState: ObservableObject {
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
         guard changed else { return }
+        // Live should come back on the fresh session after a capture change.
+        let resumeLive = live || wantsLive
         invalidateInput()
-        if session != nil { connect() }
+        if session != nil {
+            if resumeLive { wantsLive = true }
+            connect()
+        }
     }
 
     func acceptDisclosure() {
@@ -930,6 +938,9 @@ final class AppState: ObservableObject {
         reconnectWork = nil
         let attempt = UUID()
         connectionAttempt = attempt
+        // A reconnect replaces the session; keep Live wanted so the new
+        // session restores the microphone stream instead of leaving it off.
+        let resumeLive = live || wantsLive
         if listening { discardRecording() }
         if live { endLive(notify: false) }
         session?.close()
@@ -964,6 +975,7 @@ final class AppState: ObservableObject {
             failPending("The first look needs \(CoraProduct.name) to start its own brain on this Mac (Settings > Brain).")
             return
         }
+        if resumeLive { wantsLive = true }
         status = .connecting
         // Requests waiting for the initial disclosure have no connection
         // yet. Once bound they cannot follow a replacement connection.
@@ -1694,6 +1706,8 @@ final class AppState: ObservableObject {
             return
         }
         mic.stop()
+        // The mic's stop flushes the tail chunk synchronously through onChunk.
+        // End capture after that, not before, or the generation bump drops the last audio.
         endAudioCapture()
         listening = false
         session.endAudio()
