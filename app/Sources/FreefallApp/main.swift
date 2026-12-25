@@ -401,7 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         settings.target = self
         m.addItem(settings)
         if CoraProduct.isDesktop {
-            let check = NSMenuItem(title: state.desktopUpdateReady ? "Download Update…" : "Check for Updates…",
+            let check = NSMenuItem(title: state.desktopUpdateReady ? "Update CORA Desktop…" : "Check for Updates…",
                                    action: #selector(checkOrOpenDesktopUpdate), keyEquivalent: "")
             check.target = self
             m.addItem(check)

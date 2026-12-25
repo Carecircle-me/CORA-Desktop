@@ -235,14 +235,15 @@ public final class UpdateInstaller {
                 mounter.detach(mount, device: device)
                 try? fm.removeItem(at: mount)
             }
-            let source = mount.appendingPathComponent("Freefall.app")
+            let sourceName = runningApp.lastPathComponent
+            let source = mount.appendingPathComponent(sourceName)
             // attributesOfItem does not follow a final symlink (lstat): a link
-            // named Freefall.app pointing anywhere else is refused, not copied.
+            // named like the running app pointing anywhere else is refused, not copied.
             guard let type = (try? fm.attributesOfItem(atPath: source.path))?[.type] as? FileAttributeType else {
-                throw UpdateInstall.Failure("The disk image has no Freefall.app, so nothing was installed.")
+                throw UpdateInstall.Failure("The disk image has no \(sourceName), so nothing was installed.")
             }
             guard type == .typeDirectory else {
-                throw UpdateInstall.Failure("The disk image's Freefall.app is a link or a file, not an app, so nothing was installed.")
+                throw UpdateInstall.Failure("The disk image's \(sourceName) is a link or a file, not an app, so nothing was installed.")
             }
             try fm.copyItem(at: source, to: staged)
         } catch let f as UpdateInstall.Failure {

@@ -13,7 +13,8 @@ import Testing
     @Test func newerReleaseOffersTheDmg() {
         let assets = """
         [{"name":"notes.txt","browser_download_url":"https://github.com/Carecircle-me/CORA-Desktop/releases/download/v0.3.2/notes.txt"},
-         {"name":"CORA-Desktop.dmg","browser_download_url":"https://github.com/Carecircle-me/CORA-Desktop/releases/download/v0.3.2/CORA-Desktop.dmg"}]
+         {"name":"CORA-Desktop.dmg","browser_download_url":"https://github.com/Carecircle-me/CORA-Desktop/releases/download/v0.3.2/CORA-Desktop.dmg"},
+         {"name":"SHA256SUMS","browser_download_url":"https://github.com/Carecircle-me/CORA-Desktop/releases/download/v0.3.2/SHA256SUMS"}]
         """
         let outcome = CoraDesktopUpdate.parse(status: 200, data: release(tag: "v0.3.2", assets: assets), current: "0.3.0")
         guard case .available(let offer, let current) = outcome else {
@@ -23,6 +24,7 @@ import Testing
         #expect(offer.version == "0.3.2")
         #expect(current == "0.3.0")
         #expect(offer.download.absoluteString.hasSuffix("/CORA-Desktop.dmg"))
+        #expect(offer.sums?.absoluteString.hasSuffix("/SHA256SUMS") == true)
         #expect(CoraDesktopUpdate.note(for: offer, current: current)
             == "CORA Desktop 0.3.2 is available (you have 0.3.0).")
     }
@@ -81,5 +83,16 @@ import Testing
             return
         }
         #expect(offer.download == offer.page)
+        #expect(offer.sums == nil)
+    }
+
+    @Test func sha256SumsReadsTheDmgLine() {
+        let sums = """
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  notes.txt
+        cfde240e70ee923e3c7048770f676ab73f20bfe727c739c2f7bba810f1f3b53b  CORA-Desktop.dmg
+        """
+        #expect(CoraDesktopUpdate.sha256(ofFileNamed: "CORA-Desktop.dmg", inSums: sums)
+            == "cfde240e70ee923e3c7048770f676ab73f20bfe727c739c2f7bba810f1f3b53b")
+        #expect(CoraDesktopUpdate.sha256(ofFileNamed: "CORA-Desktop.dmg", inSums: "nope") == nil)
     }
 }

@@ -20,7 +20,7 @@ public enum BrainLaunch {
     public enum SettingsChange: Equatable, Sendable {
         /// Nothing is connected (first run): the next connect uses the new settings.
         case nothing
-        /// A brain someone else started: reopen the session (re-applies the mode; Demo = dry run).
+        /// A brain someone else started: reopen the session (re-applies the mode).
         case reconnect
         /// The brain the app started: stop it and start it again with the new model and keys.
         case restart
@@ -31,11 +31,10 @@ public enum BrainLaunch {
         return sessionOpen ? .reconnect : .nothing
     }
 
-    /// The mode a session really gets. The Demo model is always a dry run (its
-    /// script would click and type blindly) or Guide (which never acts), and
-    /// Drive needs consent.
+    /// The mode a session really gets. Drive needs consent. Demo still never
+    /// lets its scripted planner click: the brain dry-runs those model tasks.
+    /// Instant commands such as "open WhatsApp" use the requested mode.
     public static func effectiveMode(requested: InputMode, provider name: String, driveConsent: Bool) -> InputMode {
-        if provider(named: name).scripted { return requested == .guide ? .guide : .dryRun }
         if requested == .drive && !driveConsent { return .background }
         return requested
     }

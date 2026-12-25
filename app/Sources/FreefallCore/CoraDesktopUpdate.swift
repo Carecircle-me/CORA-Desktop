@@ -1,8 +1,8 @@
+import CryptoKit
 import Foundation
 
-/// CORA Desktop update check: one GET to the public GitHub releases API.
-/// Freefall's signed updater stays off for this app; this only tells the user
-/// a newer CORA Desktop release exists and where to download it.
+/// CORA Desktop updates: check GitHub, then download the DMG, prove it with
+/// the release SHA256SUMS, and hand the file to the installer.
 public enum CoraDesktopUpdate {
     public static let repo = "Carecircle-me/CORA-Desktop"
     public static let latestURL = URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!
@@ -13,6 +13,7 @@ public enum CoraDesktopUpdate {
         public var version: String
         public var page: URL
         public var download: URL
+        public var sums: URL?
     }
 
     public enum Outcome: Equatable, Sendable {
@@ -58,11 +59,13 @@ public enum CoraDesktopUpdate {
               let page = URL(string: release.html_url), allowed(page)
         else { return .failed("Could not read the CORA Desktop release. Try again later.") }
         guard UpdateCheck.isNewer(version, than: current) else { return .upToDate(current: current) }
-        let download = dmgURL(in: release.assets) ?? page
-        return .available(Offer(version: version, page: page, download: download), current: current)
+        let download = assetURL(named: "CORA-Desktop.dmg", in: release.assets)
+            ?? dmgURL(in: release.assets) ?? page
+        let sums = assetURL(named: "SHA256SUMS", in: release.assets)
+        return .available(Offer(version: version, page: page, download: download, sums: sums), current: current)
     }
 
-    /// Only GitHub URLs for this repo. The app opens these in the browser.
+    /// Only GitHub URLs for this repo. Downloads stay on these hosts too.
     public static func allowed(_ url: URL) -> Bool {
         guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
         if host == "github.com" {
@@ -72,12 +75,43 @@ public enum CoraDesktopUpdate {
     }
 
     static func dmgURL(in assets: [Asset]) -> URL? {
-        let preferred = assets.first { $0.name == "CORA-Desktop.dmg" }
-            ?? assets.first { $0.name.lowercased().hasSuffix(".dmg") }
+        let preferred = assets.first { $0.name.lowercased().hasSuffix(".dmg") }
         guard let raw = preferred?.browser_download_url, let url = URL(string: raw), allowed(url) else {
             return nil
         }
         return url
+    }
+
+    static func assetURL(named name: String, in assets: [Asset]) -> URL? {
+        guard let raw = assets.first(where: { $0.name == name })?.browser_download_url,
+              let url = URL(string: raw), allowed(url) else { return nil }
+        return url
+    }
+
+    /// `shasum -a 256` lines: `<hex>  CORA-Desktop.dmg` or `<hex> *CORA-Desktop.dmg`.
+    public static func sha256(ofFileNamed name: String, inSums text: String) -> String? {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(whereSeparator: \.isWhitespace)
+            guard parts.count >= 2 else { continue }
+            var file = String(parts[1])
+            if file.hasPrefix("*") { file.removeFirst() }
+            guard file == name || file.hasSuffix("/\(name)") else { continue }
+            let hash = String(parts[0]).lowercased()
+            if hash.count == 64 && hash.allSatisfy(\.isHexDigit) { return hash }
+        }
+        return nil
+    }
+
+    public static func sha256Hex(of file: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     public static func note(for offer: Offer, current: String) -> String {

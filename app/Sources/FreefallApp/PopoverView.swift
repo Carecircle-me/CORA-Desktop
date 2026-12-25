@@ -158,8 +158,8 @@ struct PopoverView: View {
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Download the \(CoraProduct.name) update")
-                .help("A newer \(CoraProduct.name) is available")
+                .accessibilityLabel("Update \(CoraProduct.name)")
+                .help("Install the newer \(CoraProduct.name)")
             }
             Button(action: openSettings) {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
@@ -227,13 +227,13 @@ struct PopoverView: View {
         }
     }
 
-    /// Top bar: a newer release is ready. It only tells; the user downloads.
+    /// Top bar: a newer release is ready. Update downloads, checks, and installs it.
     func updateBanner(_ note: String) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Image(systemName: "arrow.down.circle.fill").font(.system(size: 13)).foregroundStyle(P.sky)
             Text(note).font(T.caption).foregroundStyle(P.ink).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Button("Download…") { state.openUpdate() }.buttonStyle(LinkButton())
+            Button("Update") { state.openUpdate() }.buttonStyle(LinkButton())
             Button("Later") { state.updateNote = nil }.buttonStyle(LinkButton())
         }
         .padding(.horizontal, 14)
@@ -264,7 +264,7 @@ struct PopoverView: View {
             liveToggle.padding(.bottom, 3)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
-                 ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
+                 ? "Demo plans stay a dry run and click nothing. Commands like “open WhatsApp” can act in Background or Drive."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
                 .animation(Theme.Motion.snappy, value: state.mode)
         }

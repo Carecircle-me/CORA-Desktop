@@ -91,13 +91,14 @@ import Testing
         #expect(BrainLaunch.redact("plain https://example.com/a", secrets: []) == "plain https://example.com/a")
     }
 
-    @Test func demoModelAlwaysGetsADryRun() {
-        // Demo picked with Drive allowed: the scripted click and typing must stay a dry run
-        // (or Guide, which never acts and refuses those lines in the executor).
+    @Test func demoModelKeepsTheRequestedMode() {
+        // Instant commands use the mode the user picked. The brain still
+        // dry-runs Demo model tasks so the scripted click never reaches an app.
         for requested in InputMode.allCases {
             for consent in [false, true] {
+                let expected: InputMode = requested == .drive && !consent ? .background : requested
                 #expect(BrainLaunch.effectiveMode(requested: requested, provider: "Demo", driveConsent: consent)
-                        == (requested == .guide ? .guide : .dryRun))
+                        == expected)
             }
         }
         #expect(BrainLaunch.provider(named: "Demo").scripted)

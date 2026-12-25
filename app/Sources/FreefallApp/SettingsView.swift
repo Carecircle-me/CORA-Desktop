@@ -588,10 +588,10 @@ struct SettingsView: View {
                     HStack {
                         Button("Check for updates") { state.checkDesktopUpdate() }
                         if state.desktopUpdateReady {
-                            Button("Download…") { state.openUpdate() }
+                            Button("Update") { state.openUpdate() }
                         }
                     }
-                    Text(state.updateCheckStatus ?? "CORA Desktop checks GitHub when it opens. Nothing downloads until you choose Download.")
+                    Text(state.updateCheckStatus ?? "CORA Desktop checks GitHub when it opens. Update downloads the new app, checks it, and restarts.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }

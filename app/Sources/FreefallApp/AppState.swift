@@ -265,7 +265,7 @@ final class AppState: ObservableObject {
     @Published var updateCheckStatus: String?
     /// Told after each brain start (updates: two failures in a row offer the previous version).
     var brainHealth: (Bool) -> Void = { _ in }
-    /// The popover's "Download…" on the update note (set by the app delegate).
+    /// The popover's Update button (set by the app delegate).
     var openUpdate: () -> Void = {}
     /// Settings > About > Check for updates (set by the app delegate on CORA Desktop).
     var checkDesktopUpdate: () -> Void = {}
@@ -732,7 +732,7 @@ final class AppState: ObservableObject {
                                 active: menuBarActivity.isActive, voiceOnly: onlyVoiceLeaves)
     }
 
-    /// What the session gets: Demo forces dry run whatever the mode switch says.
+    /// What the session gets: Drive still needs consent. Demo model tasks stay dry-run in the brain.
     var effectiveMode: InputMode {
         BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
     }
@@ -916,7 +916,7 @@ final class AppState: ObservableObject {
                 connect()
             }
         case .reconnect:
-            connect()  // re-apply the effective mode (Demo = dry run)
+            connect()  // re-apply the effective mode
         case .restart:
             stopOwnBrain { [self] in connect() }
         }

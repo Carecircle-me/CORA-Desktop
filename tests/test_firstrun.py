@@ -26,7 +26,7 @@ from freefall.config import Config
 from freefall.providers import get_provider
 from freefall.providers.fake import DEMO_SCRIPT
 from freefall.server import Hub
-from freefall.server.dispatch import DryRunOnly, WireSink
+from freefall.server.dispatch import WireSink
 from freefall.server.session import HEADER, Session
 
 FAKE_OR_KEY = "sk-or-v1-" + "x" * 24  # synthetic, built at runtime
@@ -320,6 +320,18 @@ async def _session(cfg, mode):
             yield ws, next(iter(hub.sessions))
 
 
+async def _finish_dry_run_task(ws):
+    async with asyncio.timeout(8):
+        while True:
+            ev = json.loads(await ws.recv())
+            if ev["type"] == "computer.commands":
+                assert all(c["mode"] == "dry-run" for c in ev["data"]["cmds"]), ev
+                for c in ev["data"]["cmds"]:
+                    await _send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            if ev["type"] == "task.updated" and ev["data"].get("state") in ("done", "stopped"):
+                return
+
+
 @pytest.mark.parametrize("mode", ["background", "drive"])
 def test_scripted_model_never_acts_outside_dry_run(mode):
     """Demo picked, Drive allowed: the scripted click and typing must not reach a real app."""
@@ -327,28 +339,45 @@ def test_scripted_model_never_acts_outside_dry_run(mode):
     async def run():
         async with _session(Config(provider="fake:demo", decider="local"), mode) as (ws, s):
             await _send(ws, "input.text.append", text="hi")
+            await _finish_dry_run_task(ws)
+            await asyncio.wait_for(s.job, 2)
+            assert s.mode == mode
+            # MCP/control path: scripted lines stay dry-run.
+            await s.call("run_task", text="hi", mode=mode)
+            await _finish_dry_run_task(ws)
+            await asyncio.wait_for(s.job, 2)
+            assert s.mode == mode
+
+    asyncio.run(run())
+
+
+def test_instant_open_acts_in_background_with_demo():
+    """Open WhatsApp is an instant command: Demo may act when the session is Background."""
+
+    async def run():
+        async with _session(Config(provider="fake:demo", decider="local"), "background") as (ws, s):
+            await _send(ws, "input.text.append", text="Open the WhatsApp app")
             async with asyncio.timeout(5):
                 while True:
                     ev = json.loads(await ws.recv())
-                    assert ev["type"] != "computer.commands", ev
+                    if ev["type"] == "computer.commands":
+                        lines = [c["line"] for c in ev["data"]["cmds"]]
+                        assert any(line.startswith("open ") and "WhatsApp" in line for line in lines), lines
+                        assert ev["data"]["cmds"][0]["mode"] == "background"
+                        return
                     if ev["type"] == "error":
-                        assert ev["data"]["code"] == "dry_run_only", ev
-                        assert "dry-run only" in ev["data"]["message"]
-                        break
-            # The MCP/control path and a per-task provider override are refused too.
-            with pytest.raises(DryRunOnly):
-                await s.call("run_task", text="hi", mode=mode)
-            assert s.job is None and s.mode == mode
+                        raise AssertionError(ev)
 
     asyncio.run(run())
 
 
 def test_per_task_scripted_provider_refused_outside_dry_run():
     async def run():
-        async with _session(Config(provider="openrouter:some/model", decider="local"), "background") as (_, s):
-            with pytest.raises(DryRunOnly):
-                await s.call("run_task", text="hi", provider="fake:demo")
-            assert s.job is None
+        async with _session(Config(provider="openrouter:some/model", decider="local"), "background") as (ws, s):
+            await s.call("run_task", text="hi", provider="fake:demo")
+            await _finish_dry_run_task(ws)
+            await asyncio.wait_for(s.job, 2)
+            assert s.mode == "background"
 
     asyncio.run(run())
 

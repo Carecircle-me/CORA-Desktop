@@ -219,9 +219,12 @@ final class CoraBridge {
             let role = json["role"] as? String ?? ""
             let route = json["modelRoute"] as? String ?? "deterministic"
             let packed = "CORA Desktop context. Office: \(office). Role: \(role). Model route: \(route). Instruction: \(instruction)"
+            // Instant commands match the raw words only. Packed context would
+            // send "open WhatsApp" to the Demo planner, which never acts.
+            let toAsk = route == "deterministic" ? instruction : packed
             DispatchQueue.main.async {
                 self.state?.useDemoModel()
-                self.state?.ask(packed)
+                self.state?.ask(toAsk)
             }
         }.resume()
     }

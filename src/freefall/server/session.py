@@ -1201,14 +1201,20 @@ class Session:
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
-        if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
-            raise DryRunOnly()
+        # Instant commands already returned above and may use the session mode.
+        requested = mode or self.mode
+        task_mode = requested
+        self._scripted_restore_mode = None
+        if scripted(provider or self.cfg.provider) and not self.scripted_ok(task_mode):
+            task_mode = "dry-run"
+            self._scripted_restore_mode = requested
         previous = self.mode
-        self.mode = mode or self.mode
+        self.mode = task_mode
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
         except Exception:
             self.mode = previous
+            self._scripted_restore_mode = None
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
@@ -1366,6 +1372,7 @@ class Session:
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
             await self._cancelled_job(t)
+            self.restore_scripted_mode()
             raise
         except AgentActing as exc:
             # Another run acts on this computer (safety/acting.py).
@@ -1379,6 +1386,15 @@ class Session:
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+        self.restore_scripted_mode()
+
+    def restore_scripted_mode(self):
+        """After a Demo model task that was forced to dry-run, put the session
+        back on the mode the user picked so the next instant command can act."""
+        restore = getattr(self, "_scripted_restore_mode", None)
+        if restore is not None:
+            self.mode = restore
+            self._scripted_restore_mode = None
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""

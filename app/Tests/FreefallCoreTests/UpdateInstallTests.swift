@@ -307,4 +307,16 @@ import Testing
         #expect(UpdateInstall.Hdiutil.wholeDisk(plist: Data(plist.utf8)) == "/dev/disk7")
         #expect(UpdateInstall.Hdiutil.wholeDisk(plist: Data("junk".utf8)) == nil)
     }
+
+    @Test func stagesTheSameAppNameAsTheRunningBundle() throws {
+        defer { cleanup() }
+        let cora = apps.appendingPathComponent("CORA Desktop.app")
+        try Self.makeApp(at: cora, version: "0.3.0", sig: "valid adhoc", id: "me.carecircle.cora.desktop")
+        let image = root.appendingPathComponent("cora-dmg")
+        try Self.makeApp(at: image.appendingPathComponent("CORA Desktop.app"), version: "0.3.1",
+                         sig: "valid adhoc", id: "me.carecircle.cora.desktop")
+        let staged = try installer().stage(dmg: image, runningApp: cora, expectedVersion: "0.3.1", manifestTeamID: nil)
+        #expect(staged.version == "0.3.1")
+        #expect(UpdateInstaller.bundleInfo(staged.app).id == "me.carecircle.cora.desktop")
+    }
 }
