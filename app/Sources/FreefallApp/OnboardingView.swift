@@ -73,17 +73,27 @@ struct OnboardingView: View {
             launchAtLogin = state.loginItem.isOn
             launchNote = state.loginItem.note
             if !isStatic { remember(flow.step) }
+            watchPermissionGuide()
         }
         .onDisappear {
             perms.stopPolling()
             guideTask?.cancel()
             state.testVoice?.stop()
+            PermissionGuideController.shared.stop()
         }
-        .onChange(of: flow.step) { _, step in if !isStatic { remember(step) } }
+        .onChange(of: flow.step) { _, step in
+            if !isStatic { remember(step) }
+            watchPermissionGuide()
+        }
+        .onChange(of: grants) { _, _ in watchPermissionGuide() }
         // Back from System Settings: pick up a switch turned on there.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             mic.refresh()
             perms.refresh()
+            watchPermissionGuide()
+        }
+        .onReceive(Timer.publish(every: 0.8, on: .main, in: .common).autoconnect()) { _ in
+            watchPermissionGuide()
         }
     }
 
@@ -198,7 +208,7 @@ struct OnboardingView: View {
     /// filled; finished ones carry a check (never colour alone).
     var topBar: some View {
         HStack(spacing: 12) {
-            Text("Freefall").font(.system(.title3, weight: .bold)).foregroundStyle(OB.ink)
+            Text(CoraProduct.name).font(.system(.title3, weight: .bold)).foregroundStyle(OB.ink)
                 .accessibilityHidden(true)
             Spacer()
             HStack(spacing: 2) {
@@ -295,12 +305,14 @@ struct OnboardingView: View {
 
     var copy: Copy {
         switch flow.step {
-        case .agent: return Copy(title: "Pick your agent", subtitle: "It plans every step. Use an account already on this Mac, or set one up.")
+        case .agent: return CoraProduct.isDesktop
+            ? Copy(title: "Connect CORA", subtitle: "CORA is the brain. This app is the hands. No model key is entered here.")
+            : Copy(title: "Pick your agent", subtitle: "It plans every step. Use an account already on this Mac, or set one up.")
         case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves your Mac until you agree.")
         case .permissions:
             return grantedCount == 3
-                ? Copy(title: "All allowed", subtitle: "Freefall can see, hear and act. Nothing more to do here.")
-                : Copy(title: "Let Freefall see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
+                ? Copy(title: "All allowed", subtitle: "\(CoraProduct.name) can see, hear and act. Nothing more to do here.")
+                : Copy(title: "Let \(CoraProduct.name) see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
         case .voice: return Copy(title: "Talk to it", subtitle: "Pick a speech model to keep your voice on this Mac. Answers appear written on screen.")
         case .practice: return Copy(title: "Try it safely", subtitle: "Optional. A practice app, right here; nothing on your Mac is touched.")
         }
@@ -432,7 +444,7 @@ struct OnboardingView: View {
         let p = Self.permissionInfo[i]
         let isMic = i == 2
         let button = isMic && mic.status == .notDetermined ? "Allow" : "Open Settings"
-        let settingsHint = i == 0 ? ControlPermission.settingsHint() : "Opens Privacy & Security > \(p.name). Turn on Freefall there."
+        let settingsHint = i == 0 ? ControlPermission.settingsHint() : "Opens Privacy & Security > \(p.name). Turn on \(CoraProduct.name) there."
         return HStack(spacing: 14) {
             Image(systemName: p.icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(OB.ink)
                 .frame(width: 40, height: 40)
@@ -457,6 +469,7 @@ struct OnboardingView: View {
                 } else {
                     PermissionsModel.open(p.pane)
                 }
+                watchPermissionGuide()
             }
             .buttonStyle(current ? AnyButtonStyle(OBPrimaryButton()) : AnyButtonStyle(OBSecondaryButton()))
             .disabled(isMic && mic.requesting)
@@ -468,9 +481,23 @@ struct OnboardingView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(current ? OB.action : OB.line, lineWidth: current ? 2 : 1))
     }
 
+    /// When System Settings is open on a missing permission, point at the switch.
+    func watchPermissionGuide() {
+        guard !isStatic, flow.step == .permissions else {
+            PermissionGuideController.shared.stop()
+            return
+        }
+        let panes = ["Privacy_Accessibility", "Privacy_ScreenCapture", "Privacy_Microphone"]
+        guard let pane = zip(panes, grants).first(where: { !$0.1 })?.0 else {
+            PermissionGuideController.shared.stop()
+            return
+        }
+        PermissionGuideController.shared.follow(pane: pane) { PermissionGuideLocator.granted(pane) }
+    }
+
     var micNote: String? {
         switch mic.status {
-        case .denied: return "Turn on Freefall in Privacy & Security > Microphone."
+        case .denied: return "Turn on \(CoraProduct.name) in Privacy & Security > Microphone."
         case .restricted: return "Your Mac restricts microphone access."
         default: return nil
         }
@@ -487,7 +514,7 @@ struct OnboardingView: View {
                 .buttonStyle(OBSecondaryButton())
                 .disabled(guide.running)
                 .obControl(guide == .idle ? "Show me" : "Run again",
-                           hint: "Freefall searches a practice directory in the picture above. Nothing on your Mac is touched.")
+                           hint: "\(CoraProduct.name) searches a practice directory in the picture above. Nothing on your Mac is touched.")
                 Text(guide.caption).font(.system(.body, weight: .medium)).foregroundStyle(OB.ink2)
                     .obLabel("Practice: \(guide.caption)")
             }
@@ -498,7 +525,7 @@ struct OnboardingView: View {
                 .buttonStyle(OBTextButton(accent: true))
                 .disabled(!flow.maySend(facts) || state.demo == .running)
                 .obControl(hasKey ? "Try a dry run on your own screen" : "Try \(AppState.instantDemoText) on your screen",
-                           hint: "Dry run: Freefall looks and plans on your real screen, and clicks nothing. Uses the model you picked.")
+                           hint: "Dry run: \(CoraProduct.name) looks and plans on your real screen, and clicks nothing. Uses the model you picked.")
                 if let line = demoLine { Text(line).font(.callout).foregroundStyle(OB.ink2).lineLimit(2) }
             }
             HStack(spacing: 12) {
@@ -517,12 +544,12 @@ struct OnboardingView: View {
                             : "Asking first is off. Turn it on in Settings > Safety.")
             }
             VStack(spacing: 10) {
-                OBSwitch(title: "Open Freefall at login", detail: launchNote,
+                OBSwitch(title: "Open \(CoraProduct.name) at login", detail: launchNote,
                          isOn: Binding(get: { launchAtLogin }, set: { on in
                              state.loginItem.set(on)
                              launchAtLogin = state.loginItem.isOn
                              launchNote = state.loginItem.note
-                         }), hint: "Starts Freefall when you log in")
+                         }), hint: "Starts \(CoraProduct.name) when you log in")
                 OBSwitch(title: "Remember my recent tasks", detail: "Kept on this Mac. A short summary goes with each request.",
                          isOn: $state.companion.memoryEnabled, hint: "Memory of your recent tasks and stated preferences")
             }
@@ -547,11 +574,11 @@ struct OnboardingView: View {
     /// Only a shortcut that works on this Mac is offered; a clash is said plainly.
     var openLine: some View {
         let open = state.workingOpenShortcut
-        let fallback = "Open Freefall any time from its menu-bar icon, or open the app again from Finder."
+        let fallback = "Open \(CoraProduct.name) any time from its menu-bar icon, or open the app again from Finder."
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 if let open { OBKeycap(text: open.display) }
-                Text(open == nil ? fallback : "opens Freefall from any app, even when its menu-bar icon is hidden.")
+                Text(open == nil ? fallback : "opens \(CoraProduct.name) from any app, even when its menu-bar icon is hidden.")
                     .font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -562,7 +589,7 @@ struct OnboardingView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .obLabel((open.map { "Press \($0.words) to open Freefall from any app, even when its menu-bar icon is hidden." }
+        .obLabel((open.map { "Press \($0.words) to open \(CoraProduct.name) from any app, even when its menu-bar icon is hidden." }
                   ?? fallback) + (state.openShortcutNote.map { " " + $0 } ?? ""))
     }
 

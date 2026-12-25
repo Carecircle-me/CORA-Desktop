@@ -105,14 +105,14 @@ extension OnboardingView {
     /// speech to text and the safety check still go to that company.
     static let demoLine = "Demo runs on this Mac and never acts. It shows a plan and where it would act. Pick a real model to get work done."
 
-    static let firstLookHint = "A dry run with no model, no key and no permission: Freefall turns the words into a "
-        + "scroll and shows it. Nothing moves, nothing is captured and nothing leaves this Mac."
+    static var firstLookHint: String { "A dry run with no model, no key and no permission: \(CoraProduct.name) turns the words into a "
+        + "scroll and shows it. Nothing moves, nothing is captured and nothing leaves this Mac." }
 
     /// What the first look did, in one line; nil before it ran.
     var firstLookLine: String? {
         switch state.firstLookState {
         case .idle: return nil
-        case .running: return state.brainNote ?? "Starting Freefall on this Mac"
+        case .running: return state.brainNote ?? "Starting \(CoraProduct.name) on this Mac"
         case .done:
             let time = state.firstLookMS.map { " in \($0) ms" } ?? ""
             return "Done\(time): \u{201C}\(AppState.instantDemoText)\u{201D} became a scroll, with no model. Dry run, nothing moved."
@@ -139,7 +139,22 @@ extension OnboardingView {
         }
     }
 
+    @ViewBuilder var coraAgentStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("CORA Desktop uses CORA for the model. No key is pasted here. Demo stays on until CORA approves a live route.")
+                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+            Button("Connect this Mac") { CoraBridge.shared.promptPair() }
+                .buttonStyle(OBTextButton(accent: true))
+                .obControl("Connect this Mac", hint: "Type the pairing code from the CORA Desktop page")
+            firstLookSection
+        }
+        .onAppear { state.useDemoModel() }
+    }
+
     @ViewBuilder var agentStep: some View {
+        if CoraProduct.isDesktop {
+            coraAgentStep
+        } else {
         VStack(alignment: .leading, spacing: 16) {
             firstLookSection
             signedInSection
@@ -157,6 +172,7 @@ extension OnboardingView {
         }
         // Ask each agent CLI whether it is signed in, once, when this page shows.
         .onAppear { if state.agentAccounts.isEmpty && !isStatic { state.checkAgentAccounts() } }
+        }
     }
 
     // MARK: Signed in on this Mac
@@ -199,7 +215,7 @@ extension OnboardingView {
                     ChatGPTSignInControls(state: state)
                 }
             }
-            Text("Freefall only asks each tool whether it is signed in. It never opens their sign-in files.")
+            Text("\(CoraProduct.name) only asks each tool whether it is signed in. It never opens their sign-in files.")
                 .font(.caption).foregroundStyle(OB.ink2)
         }
     }

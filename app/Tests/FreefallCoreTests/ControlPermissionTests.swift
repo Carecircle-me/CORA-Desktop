@@ -14,7 +14,7 @@ import Testing
         for version in [v(14, 0), v(26, 6)] {
             #expect(ControlPermission.name(version) == "Accessibility")
             #expect(ControlPermission.note(version) == nil)
-            #expect(ControlPermission.settingsHint(version) == "Opens Privacy & Security > Accessibility. Turn on Freefall there.")
+            #expect(ControlPermission.settingsHint(version) == "Opens Privacy & Security > Accessibility. Turn on \(CoraProduct.name) there.")
         }
     }
 
@@ -24,7 +24,7 @@ import Testing
         for version in [v(27, 0), v(27, 2)] {
             #expect(ControlPermission.name(version) == "Accessibility")
             #expect(ControlPermission.note(version)?.contains("under Device Control and Data Access") == true)
-            #expect(ControlPermission.settingsHint(version) == "Opens Device Control and Data Access. Turn on Freefall there.")
+            #expect(ControlPermission.settingsHint(version) == "Opens Device Control and Data Access. Turn on \(CoraProduct.name) there.")
         }
     }
 
@@ -36,7 +36,7 @@ import Testing
             #expect(note.contains("choose only the apps Freefall may control"))
             #expect(note.contains("instead of Bypass System Protections"))
             #expect(ControlPermission.settingsHint(version)
-                == "Opens Privacy & Security > System & App Protection Override. Turn on Freefall there.")
+                == "Opens Privacy & Security > System & App Protection Override. Turn on \(CoraProduct.name) there.")
         }
     }
 

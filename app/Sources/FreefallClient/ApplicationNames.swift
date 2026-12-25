@@ -13,11 +13,17 @@ enum ApplicationNames {
         func equal(_ candidate: String?) -> Bool {
             candidate?.caseInsensitiveCompare(query) == .orderedSame
         }
-        if equal(url.lastPathComponent) || equal(url.deletingPathExtension().lastPathComponent) { return .identity }
+        func compactEqual(_ candidate: String?) -> Bool {
+            guard let candidate else { return false }
+            if equal(candidate) { return true }
+            let want = OpenTarget.compactAppName(query)
+            return !want.isEmpty && OpenTarget.compactAppName(candidate) == want
+        }
+        if compactEqual(url.lastPathComponent) || compactEqual(url.deletingPathExtension().lastPathComponent) { return .identity }
         guard let bundle = Bundle(url: url) else { return nil }
         if equal(bundle.bundleIdentifier) { return .identity }
         let keys = ["CFBundleDisplayName", "CFBundleName"]
-        if keys.contains(where: { equal(bundle.infoDictionary?[$0] as? String) }) { return .identity }
+        if keys.contains(where: { compactEqual(bundle.infoDictionary?[$0] as? String) }) { return .identity }
         for key in keys {
             for tag in bundle.localizations {
                 let value: String?
@@ -28,7 +34,7 @@ enum ApplicationNames {
                     value = bundle.url(forResource: tag, withExtension: "lproj")
                         .flatMap { Bundle(url: $0) }?.localizedString(forKey: key, value: nil, table: "InfoPlist")
                 }
-                if value != key, equal(value) { return .localized }
+                if value != key, compactEqual(value) { return .localized }
             }
         }
         return nil

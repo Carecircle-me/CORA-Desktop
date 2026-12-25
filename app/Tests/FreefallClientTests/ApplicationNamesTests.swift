@@ -51,6 +51,7 @@ import Testing
         }
         #expect(path(resolve("  " + name.lowercased())) == real(first))
         #expect(resolve("Tools") == nil)
+        #expect(path(resolve("Δ42Tools")) == real(first))
         #expect(resolve("CFBundleDisplayName") == nil)
         #expect(resolve("../" + name) == nil)
         try writeApp(in: dir, localized: name)

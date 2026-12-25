@@ -75,11 +75,11 @@ public enum UpdateInstall {
         case refuse(String)
     }
 
-    public static let adhocNote = "This build is not notarized. Freefall checked the signed update manifest and the "
+    public static var adhocNote: String { "This build is not notarized. \(CoraProduct.name) checked the signed update manifest and the "
         + "download's SHA-256 instead. After the restart, macOS will ask you to allow Screen Recording, "
-        + "Accessibility and Microphone again."
+        + "Accessibility and Microphone again." }
 
-    public static let runningBroken = "Your installed Freefall's signature does not verify; reinstall from the releases page."
+    public static var runningBroken: String { "Your installed \(CoraProduct.name)'s signature does not verify; reinstall from the releases page." }
 
     /// The rule: a running Developer ID build accepts only the same team ID,
     /// and the signed manifest must name that team too. A running ad-hoc build

@@ -90,7 +90,7 @@ struct SettingsView: View {
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Let Freefall draw on my screen")
+                        Text("Let \(CoraProduct.name) draw on my screen")
                         Text("Boxes, arrows, numbered steps, notes and written answers. Esc clears them; click one to dismiss it.")
                             .font(T.callout).foregroundStyle(P.ink2)
                     }
@@ -117,6 +117,12 @@ struct SettingsView: View {
                     Button("Run onboarding again") { state.runOnboarding() }
                         .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
                 }
+                if CoraProduct.isDesktop {
+                    LabeledContent("Office") {
+                        Button("Connect this Mac…") { CoraBridge.shared.promptPair() }
+                            .accessibilityHint("Type the pairing code from the CORA Desktop page.")
+                    }
+                }
             }
         }
     }
@@ -126,13 +132,13 @@ struct SettingsView: View {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Off: Freefall asks only before quitting an app or closing a window or tab.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Off: \(CoraProduct.name) asks only before quitting an app or closing a window or tab.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Stepper(value: $state.countdown, in: 1...10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
-                    Text("How long a confirmation waits. If you don't choose Now, Freefall does not do it.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("How long a confirmation waits. If you don't choose Now, \(CoraProduct.name) does not do it.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Toggle(isOn: $state.driveConsent) {
@@ -167,10 +173,15 @@ struct SettingsView: View {
             Toggle(isOn: $state.autoStartBrain) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Start the brain automatically")
-                    Text("When nothing answers at a local brain URL, Freefall starts one with your model and keys.")
+                    Text("When nothing answers at a local brain URL, \(CoraProduct.name) starts one with your model and keys.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            if CoraProduct.isDesktop {
+                LabeledContent("Provider and model") {
+                    Text("Demo · CORA route").font(T.callout).foregroundStyle(P.ink2)
+                }
+            } else {
             LabeledContent("Provider and model") {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
@@ -186,6 +197,7 @@ struct SettingsView: View {
             }
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
+            }
         }
     }
 
@@ -210,6 +222,7 @@ struct SettingsView: View {
     var models: some View {
         Form {
             brainSection
+            if !CoraProduct.isDesktop {
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
@@ -232,8 +245,9 @@ struct SettingsView: View {
                     }
                 }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                Text("Keys stay in your login Keychain. \(CoraProduct.name) hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
+            }
             }
         }
     }
@@ -255,8 +269,8 @@ struct SettingsView: View {
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen
-                     ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
-                     : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
+                     ? "Every window on the display you are using streams to the model while \(CoraProduct.name) runs, plus your voice and the text of the app you are using."
+                     : "Only that app's windows are sent; everything else is blacked out, and \(CoraProduct.name) reads and acts in that app only.")
                     .font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.memoryEnabled {
                     Text(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent)
@@ -268,7 +282,7 @@ struct SettingsView: View {
                 }
             }
             Section(header: FormHeader("What the model sees")) {
-                Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
+                Toggle("Let the model see \(CoraProduct.name)", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
                 Toggle("Hide password managers", isOn: $state.hidePasswordManagers)
                 Text("On: the visible part of 1Password, Bitwarden, KeePassXC, Dashlane, LastPass, Proton Pass, Keychain Access, Passwords and password prompt windows is black in every frame. Browser extension popups are not covered.")
@@ -389,7 +403,7 @@ struct SettingsView: View {
                 })) {
                     ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
                 }
-                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
+                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain \(CoraProduct.name) starts.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             SpeechRecognitionSection(state: state)
@@ -434,7 +448,9 @@ struct SettingsView: View {
                      ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
                      : (KeychainStore.has(account: "OPENAI_API_KEY")
                         ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
-                        : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
+                        : (CoraProduct.isDesktop
+                           ? "Cloud replies stay off on CORA Desktop. Replies are spoken on this Mac."
+                           : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac.")))
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
@@ -446,18 +462,20 @@ struct SettingsView: View {
 
     var startupSection: some View {
         Section(header: FormHeader("Startup")) {
-            Toggle("Open Freefall at login", isOn: Binding(get: { launchAtLogin }, set: { on in
+            Toggle("Open \(CoraProduct.name) at login", isOn: Binding(get: { launchAtLogin }, set: { on in
                 state.loginItem.set(on)
                 launchAtLogin = state.loginItem.isOn
                 launchNote = state.loginItem.note
             }))
             if let launchNote { Text(launchNote).font(T.callout).foregroundStyle(P.ink2) }
+            if !CoraProduct.isDesktop {
             Toggle(isOn: $state.updateDaily) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Check for updates once a day")
-                    Text("Asks GitHub for a newer signed release and only tells you; nothing downloads without your OK. Off: Freefall checks only when you pick Check for Updates in the menu-bar icon's right-click menu.")
+                    Text("Asks GitHub for a newer signed release and only tells you; nothing downloads without your OK. Off: \(CoraProduct.name) checks only when you pick Check for Updates in the menu-bar icon's right-click menu.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
+            }
             }
         }
         .onAppear {
@@ -500,7 +518,7 @@ struct SettingsView: View {
     /// only while that app is the one Freefall works in or the one in front.
     var appNotesSection: some View {
         Section(header: FormHeader("Notes for one app")) {
-            Text("Instructions the model follows in one app only, such as how to sign emails in your mail app. An app's notes are sent only with requests while that app is the one Freefall works in or the one in front, never for other apps. They never turn confirmations off.")
+            Text("Instructions the model follows in one app only, such as how to sign emails in your mail app. An app's notes are sent only with requests while that app is the one \(CoraProduct.name) works in or the one in front, never for other apps. They never turn confirmations off.")
                 .font(T.callout).foregroundStyle(P.ink2)
             Text(Disclosure.appNotesLine(recipient: state.notesRecipient)).font(T.callout).foregroundStyle(P.ink2)
             if !appNotes.answer.enabled {
@@ -558,8 +576,10 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
-                        Text("Freefall").font(T.title)
-                        Text("Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
+                        Text(CoraProduct.name).font(T.title)
+                        Text(CoraProduct.isDesktop
+                             ? "Version \(Freefall.version). CORA is the brain. This app is the hands."
+                             : "Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
             }

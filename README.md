@@ -20,6 +20,23 @@
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
 </p>
 
+# CORA Desktop
+
+This repository is **CORA Desktop**: the office Mac app that sees, clicks, and types. CORA is the brain. Staff see the name CORA Desktop.
+
+The click engine is the MIT Freefall project. Internal module names stay Freefall. Models and the local brain record stay in `~/Library/Application Support/Freefall` so existing downloads keep working.
+
+Build the Mac app:
+
+```sh
+make app
+sh scripts/build_cora_dmg.sh
+```
+
+The app is `app/build/CORA Desktop.app`. The installer is `dist/CORA-Desktop.dmg`.
+
+---
+
 Freefall is a voice and screen agent for Mac, Windows and Linux (Windows and Linux in preview) that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
 ## Install

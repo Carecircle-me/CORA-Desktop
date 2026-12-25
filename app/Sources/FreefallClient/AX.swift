@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import FreefallCore
 
 /// Thin, fail-soft wrapper over the Accessibility API. Every call returns nil
 /// or false instead of throwing, so the executor can fall back to events.
@@ -200,9 +201,15 @@ public enum Apps {
     public static func find(_ nameOrBundle: String) -> NSRunningApplication? {
         let q = nameOrBundle.lowercased()
         let apps = NSWorkspace.shared.runningApplications
-        return apps.first { $0.bundleIdentifier?.lowercased() == q }
-            ?? apps.first { $0.localizedName?.lowercased() == q }
-            ?? apps.first { $0.executableURL?.lastPathComponent.lowercased() == q }
+        if let hit = apps.first(where: { $0.bundleIdentifier?.lowercased() == q })
+            ?? apps.first(where: { $0.localizedName?.lowercased() == q })
+            ?? apps.first(where: { $0.executableURL?.lastPathComponent.lowercased() == q }) {
+            return hit
+        }
+        let compact = OpenTarget.compactAppName(nameOrBundle)
+        guard !compact.isEmpty else { return nil }
+        let hits = apps.filter { OpenTarget.compactAppName($0.localizedName ?? "") == compact }
+        return hits.count == 1 ? hits[0] : nil
     }
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }

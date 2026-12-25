@@ -298,7 +298,7 @@ final class AppState: ObservableObject {
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
     /// the picked voice. No microphone, no brain. The cloud voice sends only
     /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
-    static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
+    static var testReplyText: String { "Hi, I'm \(CoraProduct.name). Hold the talk keys and tell me what to do." }
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {
@@ -510,6 +510,13 @@ final class AppState: ObservableObject {
             d.set(first.model, forKey: "model")
             d.set(true, forKey: "providerPickedForMe")
         }
+        if CoraProduct.isDesktop {
+            let demoModel = BrainLaunch.provider(named: "Demo").defaultModel
+            provider = "Demo"
+            model = demoModel
+            d.set("Demo", forKey: "provider")
+            d.set(demoModel, forKey: "model")
+        }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -526,7 +533,12 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
-        speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
+        var storedSpeech = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
+        if CoraProduct.isDesktop, d.object(forKey: "speechModel") == nil {
+            storedSpeech = LocalSpeechModel.defaultID
+            d.set(storedSpeech, forKey: "speechModel")
+        }
+        speechModel = storedSpeech
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
@@ -803,7 +815,7 @@ final class AppState: ObservableObject {
         if firstLook, !OnboardingFlow.firstLookAllowed(autoStartBrain: autoStartBrain, brainURL: url.absoluteString,
                                                        sessionOpen: false) {
             status = .off
-            failPending("The first look needs Freefall to start its own brain on this Mac (Settings > Brain).")
+            failPending("The first look needs \(CoraProduct.name) to start its own brain on this Mac (Settings > Brain).")
             return
         }
         status = .connecting
@@ -918,6 +930,10 @@ final class AppState: ObservableObject {
     /// one; on a first run nothing is connected yet and nothing else happens.
     /// ChatGPT plan restarts through `setUseChatGPTPlan`.
     func chooseModel(_ name: String) {
+        if CoraProduct.isDesktop {
+            useDemoModel()
+            return
+        }
         providerPickedForMe = false  // the user chose, even the card the app had picked
         if name == ChatGPTPlan.providerName { setUseChatGPTPlan(true); return }
         guard provider != name else { return }
@@ -1752,5 +1768,8 @@ final class PermissionsModel: ObservableObject {
         default: break
         }
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(u) }
+        DispatchQueue.main.async {
+            PermissionGuideController.shared.follow(pane: pane) { PermissionGuideLocator.granted(pane) }
+        }
     }
 }

@@ -77,6 +77,22 @@ public enum OpenTarget: Equatable, Sendable {
         for dir in appDirectories(home: home) {
             if let hit = list(dir).first(where: { $0.lowercased() == want }) { return .app(path: dir + "/" + hit) }
         }
-        return nil
+        // Spoken names often drop spaces: "GROKBOT" is Grok Bot.app.
+        let compact = compactAppName(n)
+        guard !compact.isEmpty else { return nil }
+        var hits: [String] = []
+        for dir in appDirectories(home: home) {
+            for hit in list(dir) where hit.lowercased().hasSuffix(".app") && compactAppName(hit) == compact {
+                hits.append(dir + "/" + hit)
+            }
+        }
+        return hits.count == 1 ? .app(path: hits[0]) : nil
+    }
+
+    /// Spaces removed, so "Grok Bot.app" and "GROKBOT" are the same name.
+    public static func compactAppName(_ name: String) -> String {
+        var s = name.trimmingCharacters(in: .whitespaces).lowercased()
+        if s.hasSuffix(".app") { s.removeLast(4) }
+        return String(s.filter { !$0.isWhitespace })
     }
 }

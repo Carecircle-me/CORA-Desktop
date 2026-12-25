@@ -16,6 +16,7 @@ extension AppState {
     var useChatGPTPlan: Bool { provider == ChatGPTPlan.providerName }
 
     func setUseChatGPTPlan(_ on: Bool) {
+        if CoraProduct.isDesktop { return }
         guard on != useChatGPTPlan else { return }
         if on {
             defaults.set(provider, forKey: "providerBeforeChatGPT")
@@ -36,7 +37,8 @@ extension AppState {
     /// (the Demo model, or a provider with no key): the ChatGPT plan when the
     /// Codex CLI is signed in, else a provider whose key is saved, else Settings.
     var modelOffer: ModelChoice.Offer? {
-        ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn, keySaved: keyIsSaved)
+        if CoraProduct.isDesktop { return nil }
+        return ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn, keySaved: keyIsSaved)
     }
 
     /// The offer's button. Returns false when there is nothing to switch to
@@ -44,6 +46,7 @@ extension AppState {
     /// disclosure again before any frame goes to it (connect() waits for it).
     @discardableResult
     func acceptModelOffer() -> Bool {
+        if CoraProduct.isDesktop { return false }
         guard let name = modelOffer?.provider else { return false }
         if name == ChatGPTPlan.providerName {
             setUseChatGPTPlan(true)
@@ -60,6 +63,11 @@ extension AppState {
     /// key's provider, so Demo never silently stays on; then the brain restarts.
     func keySaved(account: String) {
         AppState.keyPresence.clear()
+        if CoraProduct.isDesktop {
+            useDemoModel()
+            brainSettingsChanged()
+            return
+        }
         if let name = ModelChoice.providerAfterSavingKey(current: provider, account: account) {
             provider = name
             model = ModelChoice.preselectedModel(provider: name)
@@ -338,7 +346,7 @@ struct ChatGPTSignInControls: View {
             if state.chatgptSignIn.canSignIn {
                 Button("Sign in with ChatGPT") { state.signInToChatGPT() }
                     .buttonStyle(SecondaryButton())
-                    .help("Runs codex login for you, then switches Freefall to your ChatGPT plan. Codex opens its sign-in page and keeps its own sign-in; Freefall never sees it.")
+                    .help("Runs codex login for you, then switches \(CoraProduct.name) to your ChatGPT plan. Codex opens its sign-in page and keeps its own sign-in; \(CoraProduct.name) never sees it.")
             }
         }
     }

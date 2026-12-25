@@ -90,7 +90,7 @@ import Testing
         #expect(ScreenCapturer.accessibilityMessage(page: ControlPermission.page(v(27, 2)))
             .hasSuffix("System Settings > Privacy & Security > Device Control and Data Access."))
         #expect(ScreenCapturer.accessibilityMessage(page: ControlPermission.page(v(26, 6)))
-            == "Freefall needs Accessibility access to hide password fields, so no screen is sent until it is "
+            == "\(CoraProduct.name) needs Accessibility access to hide password fields, so no screen is sent until it is "
             + "allowed in System Settings > Privacy & Security > Accessibility.")
         #expect(ScreenCapturer.needsAccessibility == ScreenCapturer.accessibilityMessage(page: ControlPermission.page()))
     }
