@@ -381,4 +381,30 @@ import Testing
         #expect(Disclosure.baseURL(vendor: "ollama", env: [:], configText: "base_urls.ollama = \"http://a/v1\"\n")
             == "http://a/v1")
     }
+
+    @Test func coraCommandsStayOnThisMacAndAreNotNamedAsACompany() {
+        #expect(Disclosure.recipient(spec: "cora:deterministic") == nil)
+        #expect(Disclosure.recipient(spec: "cora") == nil)
+        #expect(Disclosure.recipients(provider: "CORA", model: "deterministic", liveProvider: nil, openAIKey: false, voiceLocal: true)
+            == [])
+        #expect(Disclosure.firstRun(recipients: [], voiceLocal: true).contains("on this Mac only"))
+    }
+
+    @Test func anExplicitRemoteGuidePlannerIsNamedBeforeAnyFrameLeaves() {
+        #expect(Disclosure.recipients(provider: "CORA", model: "deterministic", liveProvider: nil, openAIKey: false,
+                                      voiceLocal: true, brainSpecs: ["openai:gpt-6-luna"])
+            == ["OpenAI"])
+        #expect(Disclosure.recipient(spec: "ollama:qwen3-vl:4b-instruct") == nil)
+        #expect(Disclosure.recipient(spec: "ollama:qwen3-vl:4b-instruct", baseURL: { _ in "http://gpu-box.lan:11434/v1" })
+            == "the Ollama server at gpu-box.lan")
+        #expect(Disclosure.recipient(spec: "ollama:gemma4:cloud", baseURL: { _ in "http://127.0.0.1:11434/v1" })
+            == "Ollama cloud")
+        #expect(Disclosure.recipients(provider: "CORA", model: "deterministic", liveProvider: nil, openAIKey: false,
+                                      voiceLocal: true, brainSpecs: ["ollama:gemma4:cloud"],
+                                      baseURL: { _ in "http://127.0.0.1:11434/v1" })
+            == ["Ollama cloud"])
+        #expect(Disclosure.recipients(provider: "Local", model: "gemma4:cloud", liveProvider: nil, openAIKey: false,
+                                      localBaseURL: "http://127.0.0.1:11434/v1")
+            == ["Ollama cloud"])
+    }
 }

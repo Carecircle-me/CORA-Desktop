@@ -57,7 +57,7 @@ public enum Disclosure {
     /// scripted fakes, push to talk turned off, the loopback Whisper server and
     /// the speech models the brain runs itself (audio/local_speech.py).
     private static let offlineSpecs: Set<String> = [
-        "local", "heuristic", "none", "fake", "off", "whisper-local", "parakeet", "canary", "whisper",
+        "local", "heuristic", "none", "fake", "cora", "off", "whisper-local", "parakeet", "canary", "whisper",
     ]
     /// Servers the user runs: named only when their address is not loopback.
     private static let selfHosted: [String: String] = [
@@ -77,16 +77,26 @@ public enum Disclosure {
     public static func recipient(spec: String?, baseURL: (String) -> String? = { _ in nil }) -> String? {
         guard let raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         if raw == unknownSpeechSpec { return "an unknown speech-to-text service" }
+        if raw == "cora:deterministic" { return nil }  // local commands, no model service
         let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         let vendor = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
         let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
         if offlineSpecs.contains(vendor) { return nil }
         if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL) }  // structured:<provider spec>
         if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
+        if BrainLaunch.ollamaCloudTag(raw) {
+            if vendor == "ollama" || vendor == "openai-compatible" { return "Ollama cloud" }
+            if let label = selfHosted[vendor] { return "\(label) cloud" }
+            return "a cloud model"
+        }
         if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
         guard let company = company(vendor: vendor) else { return vendor }
-        if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
-        return company
+        let name = modelCompany(rest).map { $0 == company ? company : "\(company) (\($0) model)" } ?? company
+        if let raw = baseURL(vendor) {
+            guard let url = GuideDestination.canonicalURL(raw) else { return "\(name) (unverified endpoint)" }
+            return "\(name) via \(url)"
+        }
+        return name
     }
 
     /// Who receives data while Freefall runs: the planner's company (with the
@@ -113,6 +123,9 @@ public enum Disclosure {
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        if let model, BrainLaunch.ollamaCloudTag(BrainLaunch.spec(provider: provider, model: model)) {
+            add(recipient(spec: BrainLaunch.spec(provider: provider, model: model), baseURL: baseURL))
+        }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
@@ -126,7 +139,7 @@ public enum Disclosure {
     /// nil for no address (the brain's default, on this Mac) or a loopback one.
     static func remoteServer(baseURL: String?, label: String) -> String? {
         guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the \(label) server at \(raw)" }
+        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the \(label) server (unverified endpoint)" }
         return isLoopback(host: host) ? nil : "the \(label) server at \(host)"
     }
 

@@ -76,7 +76,9 @@ extension InputMode {
     var note: String {
         switch self {
         case .dryRun: return "Shows what it would do. Nothing is clicked."
-        case .background: return "Acts in your apps while you keep working. Your pointer stays put."
+        case .background: return CoraProduct.isDesktop
+            ? "Opening an app brings it forward when sharing the whole screen. Your pointer stays put."
+            : "Acts in your apps while you keep working. Your pointer stays put."
         case .drive: return "Uses your real mouse and keyboard. Move to take over."
         case .guide: return "Explains, points and draws. You do the clicking; it never acts."
         }

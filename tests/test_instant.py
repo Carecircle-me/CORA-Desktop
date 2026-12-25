@@ -76,11 +76,28 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("Open the WhatsApp app", "open", dict(text="WhatsApp")),
         ("Uh hey, open the WhatsApp app.", "open", dict(text="WhatsApp")),
         ("hey CORA, open WhatsApp", "open", dict(text="WhatsApp")),
+        ("Can you open WhatsApp?", "open", dict(text="WhatsApp")),
+        ("Hey, CORA. Can you open the WhatsApp app?", "open", dict(text="WhatsApp")),
+        ("Cora, launch Whats App.", "open", dict(text="WhatsApp")),
+        ("Could you open Safari, please?", "open", dict(text="Safari")),
+        ("Open What's App.", "open", dict(text="WhatsApp")),
+        ("Can you open What's App?", "open", dict(text="WhatsApp")),
+        ("Open Whats  App", "open", dict(text="WhatsApp")),
+        ("Hey CORA, launch Whats\u00a0App!", "open", dict(text="WhatsApp")),
+        ("open https://example.com/?v=ok?", "open", dict(text="https://example.com/?v=ok?")),
+        ('type "Ready?"', "type", dict(text="Ready?")),
         ("open\tSafari", "open", dict(text="Safari")),
         ("open\u00a0Safari", "open", dict(text="Safari")),
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
+        ("Quit Calculator", "quit", dict(text="Calculator", keys=("cmd", "q"))),
+        ("quit the Calculator app", "quit", dict(text="Calculator", keys=("cmd", "q"))),
+        ("Close Calculator", "quit", dict(text="Calculator", keys=("cmd", "q"))),
+        ("exit Safari", "quit", dict(text="Safari", keys=("cmd", "q"))),
+        ("Can you quit Calculator?", "quit", dict(text="Calculator", keys=("cmd", "q"))),
+        ("close window", "press", dict(keys=("cmd", "w"))),
+        ("close the tab", "press", dict(keys=("cmd", "w"))),
     ],
 )
 def test_grammar_matches(text, kind, extra):
@@ -98,10 +115,16 @@ def test_grammar_matches(text, kind, extra):
         "open the file in Preview",
         "type a reply to Anna",
         "type thanks, see you then",
+        "type Ready?",  # unquoted question must not silently type "Ready"
         "press the blue button",
         "scroll down and click buy",
         "scroll down 500",
         "click the Send button",
+        "Can you open WhatsApp and send a message?",
+        "Do not open WhatsApp.",
+        "What happens if I open WhatsApp?",
+        "Quit Calculator and empty the trash",
+        "quit",
         "again",  # no scroll yet
         "a little more",
         "",
@@ -193,6 +216,10 @@ def test_plan_lines_parse_and_pass_through_the_gate():
     ]
     for line in lines:
         assert isinstance(parse_line(line, width=640, height=400), Command)
+    assert instant.plan(instant.match("Quit Calculator", platform="macos"), 640, 400) == [
+        'open "Calculator"',
+        "press cmd+q",
+    ]
     # The click needs the pointer; outside the frame it is refused.
     click = instant.match("click")
     assert instant.plan(click, 640, 400, (10, 20)) == ["click 10 20"]

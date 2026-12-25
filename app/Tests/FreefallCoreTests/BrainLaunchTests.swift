@@ -224,4 +224,48 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
+
+    @Test func guidePlannerFlagsStayOffUntilExplicitlyChosen() {
+        #expect(BrainLaunch.guideServeArguments(spec: "", remoteOptIn: false)
+            == ["--guide-provider", "", "--no-guide-remote-opt-in"])
+        #expect(BrainLaunch.guideServeArguments(spec: "ollama:qwen3-vl:4b-instruct", remoteOptIn: false)
+            == ["--guide-provider", "ollama:qwen3-vl:4b-instruct", "--no-guide-remote-opt-in"])
+        #expect(BrainLaunch.guideServeArguments(spec: "openai:gpt-6-luna", remoteOptIn: true)
+            == ["--guide-provider", "openai:gpt-6-luna", "--guide-remote-opt-in"])
+        #expect(BrainLaunch.guideServeArguments(spec: "openai:gpt-6-luna", remoteOptIn: false)
+            == ["--guide-provider", "openai:gpt-6-luna", "--no-guide-remote-opt-in"])
+        #expect(!BrainLaunch.guidePlannerIsRemote(spec: ""))
+        #expect(!BrainLaunch.guidePlannerIsRemote(spec: "ollama:qwen3-vl:4b-instruct"))
+        #expect(BrainLaunch.guidePlannerIsRemote(spec: "openai:gpt-6-luna"))
+        #expect(BrainLaunch.spec(provider: "CORA", model: "deterministic") == "cora:deterministic")
+    }
+
+    @Test func guidePlannerDestinationFollowsTheEndpointAndCloudTag() {
+        let loopback: (String) -> String? = { _ in "http://127.0.0.1:11434/v1" }
+        let remote: (String) -> String? = { _ in "http://gpu-box.lan:11434/v1" }
+        let broken: (String) -> String? = { _ in "not a url" }
+        #expect(!BrainLaunch.guidePlannerIsRemote(spec: "ollama:qwen3-vl:4b-instruct", baseURL: loopback))
+        #expect(BrainLaunch.guidePlannerIsRemote(spec: "ollama:qwen3-vl:4b-instruct", baseURL: remote))
+        #expect(BrainLaunch.guidePlannerIsRemote(spec: "ollama:gemma4:cloud", baseURL: loopback))
+        #expect(BrainLaunch.guidePlannerIsRemote(spec: "openai-compatible:gemma4:cloud", baseURL: loopback))
+        #expect(BrainLaunch.guidePlannerIsRemote(spec: "lmstudio:qwen", baseURL: { _ in "http://192.168.1.9:1234/v1" }))
+        #expect(BrainLaunch.guidePlannerIsRemote(spec: "ollama:qwen3-vl:4b-instruct", baseURL: broken))
+        #expect(BrainLaunch.guideServeArguments(spec: "ollama:qwen3-vl:4b-instruct", remoteOptIn: false, baseURL: loopback)
+            == ["--guide-provider", "ollama:qwen3-vl:4b-instruct", "--no-guide-remote-opt-in"])
+        #expect(BrainLaunch.guideServeArguments(spec: "ollama:qwen3-vl:4b-instruct", remoteOptIn: false, baseURL: remote)
+            == ["--guide-provider", "ollama:qwen3-vl:4b-instruct", "--no-guide-remote-opt-in"])
+        #expect(BrainLaunch.guideServeArguments(spec: "ollama:gemma4:cloud", remoteOptIn: false, baseURL: loopback)
+            == ["--guide-provider", "ollama:gemma4:cloud", "--no-guide-remote-opt-in"])
+        #expect(BrainLaunch.guideServeArguments(spec: "ollama:qwen3-vl:4b-instruct", remoteOptIn: true, baseURL: remote)
+            == ["--guide-provider", "ollama:qwen3-vl:4b-instruct", "--guide-remote-opt-in"])
+    }
+
+    @Test func desktopGuideKeyPickerFollowsTheSelectedPlanner() {
+        #expect(BrainLaunch.settingsKeyAccounts(desktop: true, guidePlanner: "") == [])
+        #expect(BrainLaunch.settingsKeyAccounts(desktop: true, guidePlanner: "Local") == [])
+        #expect(BrainLaunch.settingsKeyAccounts(desktop: true, guidePlanner: "OpenAI") == ["OPENAI_API_KEY"])
+        #expect(BrainLaunch.settingsKeyAccounts(desktop: true, guidePlanner: "Anthropic") == ["ANTHROPIC_API_KEY"])
+        #expect(BrainLaunch.settingsKeyAccounts(desktop: false, guidePlanner: "OpenAI") == BrainLaunch.keyAccounts)
+    }
+
 }

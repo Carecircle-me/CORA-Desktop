@@ -13,6 +13,9 @@ public struct SessionConfig {
     /// before anything else leaves the app. nil for any other brain: there
     /// the brain's own settings decide and this client can only be stricter.
     public var ownerToken: String?
+    /// Both local and independently started brains must acknowledge this
+    /// exact selection before a CORA Guide session can share anything.
+    public var guideDestination: GuideDestination?
     public var targetApp: String?
     /// `screen` (default): stream the whole display. `app`: Private mode.
     public var captureMode: CaptureMode = .defaultMode
@@ -74,6 +77,8 @@ public struct SessionConfig {
     /// on by default). Full-screen capture only: Private mode frames never
     /// hold the drawing layer.
     public var drawingsVisible = true
+    /// CORA Desktop: an explicit Background "open Safari" may bring that app forward.
+    public var bringOpenedAppsForward = false
     public init() {}
 }
 
@@ -93,6 +98,7 @@ public struct GuideMark: Equatable, Sendable {
 
 /// What the UI (or freefall-client) hears about. All callbacks run on the main queue.
 public struct SessionEvents {
+    public var inputCancelled: () -> Void = {}
     public var log: (String) -> Void = { _ in }
     public var connected: (SessionCreated) -> Void = { _ in }
     public var disconnected: (String) -> Void = { _ in }
@@ -138,7 +144,7 @@ public final class ClientSession {
     private var takeoverPending = false
     var acceptsTakeover: Bool {
         config.interruptsOnInput && !takeoverPending && !stopped &&
-            (planning || busy || !executor.held.isEmpty)
+            (planning || busy || awaitingSpeech || !executor.held.isEmpty)
     }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
@@ -197,7 +203,7 @@ public final class ClientSession {
     /// run. With an owner token only once the brain proved it; a brain the
     /// user chose (no token) as before, though capture still waits for
     /// session.created.
-    var mayTalk: Bool { brainVerified || config.ownerToken == nil }
+    var mayTalk: Bool { !closed && (brainVerified || (config.ownerToken == nil && config.guideDestination == nil)) }
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
@@ -218,6 +224,7 @@ public final class ClientSession {
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
+        executor.bringOpenedAppsForward = config.bringOpenedAppsForward
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
@@ -349,8 +356,10 @@ public final class ClientSession {
 
     func opened() {
         let displays = Displays.all().map(Displays.info)
-        let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
+        var create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
+        create.guide_provider = config.guideDestination?.spec
+        create.guide_endpoint = config.guideDestination?.endpoint
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -383,6 +392,7 @@ public final class ClientSession {
     /// the owner token first; anything else listening on its port gets no
     /// frame, no state and no input.
     func created(_ c: SessionCreated) -> Bool {
+        guard !closed else { return false }
         if let expected = expectedBrainProof {
             guard let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
                 events.log("brain did not prove it is the one this app started; closing")
@@ -392,7 +402,17 @@ public final class ClientSession {
                 return false
             }
         }
+        if let destination = config.guideDestination, !destination.matches(c) {
+            events.disconnected("The brain did not confirm the selected Guide destination. Check Settings > Models.")
+            close()
+            return false
+        }
         brainVerified = true
+        sessionID = c.session
+        seenCmds.reset()
+        // The app can still reject additional recipients or a stale session.
+        events.connected(c)
+        guard !closed else { return false }
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
@@ -664,6 +684,7 @@ public final class ClientSession {
     }
 
     public func resumeInput() {
+        guard !closed else { return }
         stopped = false
         tap?.resetKillSwitch()
     }
@@ -671,12 +692,13 @@ public final class ClientSession {
     /// `replay: true` (History's replay) asks the brain to start it as a
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
+        if !recording { cancelTalk() }
         resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
-        guard mayTalk else { return }
+        guard mayTalk, !stopped, !takeoverPending, recording || live?.on == true else { return }
         talk.keep(chunk)
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
@@ -702,6 +724,18 @@ public final class ClientSession {
     }
 
     let talk = TalkAudio()
+    private(set) var utteranceID: String?
+    private var recording = false
+    private var awaitingSpeech: Bool { utteranceID != nil && !recording }
+    private var recognition: Task<Void, Never>?
+
+    public func cancelTalk() {
+        utteranceID = nil
+        recording = false
+        recognition?.cancel()
+        recognition = nil
+        talk.begin(keeping: false)
+    }
     /// The kept recording (tests).
     var talkPCM: Data { talk.copy }
     var saidOnDeviceNotice = false
@@ -710,20 +744,28 @@ public final class ClientSession {
     /// Apple's on-device speech tries the copy kept on this Mac. The text goes
     /// to the brain like a typed request; when nothing on this Mac can
     /// transcribe it, the brain's message (which says what to set up) shows.
-    func transcribeOnDevice(_ pcm: Data, after e: ErrorEvent) async {
+    func transcribeOnDevice(_ pcm: Data, after e: ErrorEvent, generation gen: UUID) async {
+        guard !Task.isCancelled else { return }
         let recognizer = config.onDeviceSpeech
         let locale = config.speechLocale
         let choice = await SpeechFallback.choose(brainAsked: e.speech_fallback == true, recognizer: recognizer,
                                                  locale: locale, hasAudio: !pcm.isEmpty)
         var text: String?
-        if choice == .appleOnDevice, let recognizer {
+        if !Task.isCancelled, choice == .appleOnDevice, let recognizer {
             text = try? await recognizer.transcribe(pcm, locale: locale)
         }
+        guard !Task.isCancelled else { return }
         let heard = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        await MainActor.run { self.finishOnDevice(heard, after: e) }
+        await MainActor.run { self.finishOnDevice(heard, after: e, generation: gen) }
     }
 
-    func finishOnDevice(_ text: String, after e: ErrorEvent) {
+    func finishOnDevice(_ text: String, after e: ErrorEvent, generation gen: UUID) {
+        // Stop (and any later halt) wins: a transcript that finishes afterwards
+        // must not resume input or start a new task.
+        guard generation == gen, !stopped, !closed, !takeoverPending, awaitingSpeech,
+              e.utterance_id == nil || e.utterance_id == utteranceID else { return }
+        utteranceID = nil
+        recognition = nil
         guard !text.isEmpty else {
             overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
             events.error(e)
@@ -736,12 +778,15 @@ public final class ClientSession {
             saidOnDeviceNotice = true
             overlay?.model.say(SpeechFallback.notice)
         }
-        resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, spoken: true))
     }
 
     /// Push to talk pressed (not Live, which streams continuously).
     public func beginTalk() {
+        cancelTalk()
+        guard mayTalk, !stopped, !takeoverPending else { return }
+        utteranceID = UUID().uuidString
+        recording = true
         talk.begin(keeping: config.onDeviceSpeech != nil)
     }
 
@@ -749,9 +794,13 @@ public final class ClientSession {
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
+        guard recording, let id = utteranceID, !stopped, !closed, !takeoverPending else { return }
+        recording = false
         talk.end()
         let p = Displays.pointer
-        send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
+        let data: JSONValue = ["utterance_id": .string(id),
+                               "pointer": ["x": .number(Double(p.x).rounded()), "y": .number(Double(p.y).rounded())]]
+        send(EventType.inputAudioEnd, data)
     }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
@@ -1058,11 +1107,7 @@ public final class ClientSession {
         switch env.type {
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session
-            if let c = try? env.payload(SessionCreated.self), created(c) {
-                sessionID = c.session
-                seenCmds.reset()  // a new session numbers its commands from 1 again
-                events.connected(c)
-            }
+            if let c = try? env.payload(SessionCreated.self) { _ = created(c) }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
                 // The first response can take seconds. A confirmation
@@ -1135,9 +1180,18 @@ public final class ClientSession {
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
                 if e.code == "audio", e.speech_fallback == true, config.onDeviceSpeech != nil {
+                    // Match before taking the buffer. A delayed failure for A
+                    // must never transcribe B, even after Stop and resume.
+                    guard !stopped, !takeoverPending, awaitingSpeech, recognition == nil,
+                          e.utterance_id == nil || e.utterance_id == utteranceID else { return }
                     let pcm = talk.take()
                     if !pcm.isEmpty {
-                        Task { await self.transcribeOnDevice(pcm, after: e) }
+                        let gen = generation
+                        recognition = Task { @MainActor [weak self] in
+                            guard let self, !Task.isCancelled, self.generation == gen,
+                                  e.utterance_id == nil || self.utteranceID == e.utterance_id else { return }
+                            await self.transcribeOnDevice(pcm, after: e, generation: gen)
+                        }
                         return
                     }
                 }
@@ -1525,7 +1579,14 @@ public final class ClientSession {
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
-        let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
+        let interruptPlan = scope == .userInput && config.interruptsOnInput
+            && (planning || utteranceID != nil) && !takeoverPending
+        if scope != nil || closed {
+            cancelTalk()
+            if scope != nil { events.inputCancelled() }
+        } else if awaitingSpeech {
+            cancelTalk()
+        }
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }

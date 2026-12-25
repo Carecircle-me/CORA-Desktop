@@ -95,6 +95,8 @@ def _config_from_args(args) -> Config:
         "fps": getattr(args, "fps", None),
         "display": getattr(args, "display", None),
         "stt": getattr(args, "stt", None),
+        "guide_provider": getattr(args, "guide_provider", None),
+        "guide_remote_opt_in": getattr(args, "guide_remote_opt_in", None),
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
@@ -121,6 +123,7 @@ def _key_vendor(spec: str) -> str | None:
         "heuristic",
         "none",
         "fake",
+        "cora",
         "off",  # push to talk turned off (audio/stt.py OffSTT)
         "nemotron",
         "ollama",
@@ -433,6 +436,7 @@ APP_PROVIDERS = {
     "vercel ai gateway": "vercel",
     "local": "ollama",
     "demo": "fake",
+    "cora": "cora",
 }
 # Set by Freefall.app on the brain it starts: the key env var names it supplied
 # from the Keychain (names only, never values). Present = the app started us.
@@ -1619,6 +1623,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="the app's model choice: used unless the config file or the environment sets provider",
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument(
+        "--guide-provider",
+        metavar="SPEC",
+        help="CORA Desktop: screen-aware planner for unmatched Guide asks; empty overrides config/env and keeps local commands",
+    )
+    serve.add_argument(
+        "--guide-remote-opt-in",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="allow a remote --guide-provider to receive screen frames and app text; --no-guide-remote-opt-in overrides config/env",
+    )
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(

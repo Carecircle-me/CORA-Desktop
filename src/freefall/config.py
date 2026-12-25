@@ -103,6 +103,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
+        "guide_provider",
+        "guide_remote_opt_in",
         "stt",
         "stt_early",
         # Live mode streams screen frames and the microphone to live_provider,
@@ -186,6 +188,11 @@ DRIVE_MAX_TURNS = 10
 @dataclass
 class Config:
     provider: str = "openrouter:anthropic/claude-haiku-5.5"  # model_picks.json best overall
+    # CORA Desktop: unmatched Guide asks use this planner only when it is set.
+    # Empty keeps the local command route. A remote spec also needs
+    # guide_remote_opt_in, so a cloned config cannot send the screen away.
+    guide_provider: str = ""
+    guide_remote_opt_in: bool = False
     decider: str = "openai:gpt-6-luna"
     dry_run: bool = True
 

@@ -81,6 +81,8 @@ public final class Executor {
     /// app's window. Sessions set this from the capture mode: on in Private
     /// mode, off when the whole screen is shared (the agent may act on any window).
     public var restrictClicksToTarget = true
+    /// Background "open App" normally leaves focus alone. CORA can reveal that launch.
+    public var bringOpenedAppsForward = false
     /// Drive mode with a target app: every on-screen window that can take the
     /// click now, front to back, marked when the target owns it; nil when the
     /// target is not running. Replaceable in tests.
@@ -753,8 +755,8 @@ public final class Executor {
         return ApplicationNames.installed(name)
     }
 
-    /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
-    /// bring it forward (drive); background opens without taking focus.
+    /// Opens the target via NSWorkspace. The caller decides whether to
+    /// bring it forward with `activate`.
     /// Returns an error string or nil. Replaceable in tests.
     public var performOpen: (OpenTarget, Bool) -> String? = { target, activate in
         let ws = NSWorkspace.shared
@@ -806,8 +808,8 @@ public final class Executor {
     }
 
     /// `open "name"`: no input events. Dry-run resolves and reports only.
-    /// Background opens without bringing anything forward; drive brings it
-    /// forward. A session with a target app opens only that app. Drive
+    /// Drive brings the target forward. Background can opt into bringing
+    /// apps forward only when the session has no target app. Drive
     /// reports only the opened app's display name for verification.
     func open(_ name: String) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
@@ -848,12 +850,10 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
-        if let err = performOpen(target, mode == .drive) { return fail(err) }
-        // Background opens without bringing the app forward, so nothing says
-        // where the next keys go: a `press cmd+l` straight after `open
-        // "Safari"` came back as no_target_app, or went to the app used before.
-        // The app just opened is now the one that receives pointless commands
-        // (keys, typing) until a click names another.
+        let activate = mode == .drive || (mode == .background && bringOpenedAppsForward && kind == "app" && targetApp == nil)
+        if let err = performOpen(target, activate) { return fail(err) }
+        // Background keys and typing must follow the opened app until the
+        // next click, even if macOS hasn't changed focus yet.
         if mode == .background, held.isEmpty {
             launchingPath = nil
             switch target {

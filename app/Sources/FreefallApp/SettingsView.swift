@@ -179,7 +179,27 @@ struct SettingsView: View {
             }
             if CoraProduct.isDesktop {
                 LabeledContent("Provider and model") {
-                    Text("Demo · CORA route").font(T.callout).foregroundStyle(P.ink2)
+                    Text("CORA · Local commands").font(T.callout).foregroundStyle(P.ink2)
+                }
+                Picker("Guide planner", selection: $state.guidePlanner) {
+                    Text("Off").tag("")
+                    ForEach(BrainLaunch.providers.filter { GuideDestination(spec: $0.vendor, baseURL: { _ in nil }) != nil }, id: \.name) {
+                        Text($0.name).tag($0.name)
+                    }
+                }
+                Text(state.guidePlanner.isEmpty
+                     ? "Off: unmatched Guide questions stay on this Mac and are refused. Short commands still work."
+                     : (state.guidePlannerIsRemote
+                        ? "This Guide planner can see the screen only after you opt in below. Guide never clicks or types."
+                        : "A local Guide planner keeps the screen on this Mac. Guide never clicks or types."))
+                    .font(T.callout).foregroundStyle(P.ink2)
+                if !state.guidePlanner.isEmpty && (state.selectedGuideDestination == nil || state.guideBrainEndpoint == nil) {
+                    Text("Guide is off because the destination could not be verified. Choose a supported planner and check the brain address.")
+                } else if !state.guidePlanner.isEmpty && state.guidePlannerIsRemote {
+                    Toggle("Send Guide screens to \(state.guidePlannerDestination)", isOn: Binding(
+                        get: { state.guideRemoteOptInEffective },
+                        set: { state.guideRemoteOptIn = $0 }
+                    ))
                 }
             } else {
             LabeledContent("Provider and model") {
@@ -222,15 +242,19 @@ struct SettingsView: View {
     var models: some View {
         Form {
             brainSection
-            if !CoraProduct.isDesktop {
+            if let account = BrainLaunch.settingsKeyAccount(desktop: CoraProduct.isDesktop,
+                                                           guidePlanner: state.guidePlanner, selected: keyAccount) {
             Section(header: FormHeader("API keys")) {
-                Picker("Key", selection: $keyAccount) {
-                    ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
+                if CoraProduct.isDesktop {
+                    LabeledContent("Key", value: account)
+                } else {
+                    Picker("Key", selection: $keyAccount) {
+                        ForEach(BrainLaunch.keyAccounts, id: \.self) {
+                            Text($0).font(T.mono)
+                        }
+                    }
                 }
-                .onChange(of: keyAccount) { _, _ in
-                    keyDraft = KeychainDraft()
-                }
-                if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
+                if KeychainStore.has(account: account) && !keyDraft.replacing {
                     LabeledContent("Saved in Keychain") {
                         Button("Replace") { keyDraft.beginReplacement() }
                     }
@@ -238,8 +262,8 @@ struct SettingsView: View {
                     HStack {
                         SecureField("Paste the key", text: $keyDraft.value)
                         Button("Save") {
-                            if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
-                                state.keySaved(account: keyAccount)
+                            if keyDraft.save(using: { KeychainStore.save($0, account: account) }) {
+                                state.keySaved(account: account)
                             }
                         }.disabled(!keyDraft.canSave)
                     }
@@ -250,6 +274,8 @@ struct SettingsView: View {
             }
             }
         }
+        .onChange(of: state.guidePlanner) { _, _ in keyDraft = KeychainDraft() }
+        .onChange(of: keyAccount) { _, _ in keyDraft = KeychainDraft() }
     }
 
     var safety: some View { Form { safetySection } }

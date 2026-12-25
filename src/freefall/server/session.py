@@ -41,7 +41,12 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
-from ..providers import get_provider
+from ..providers import get_provider, spec_problem
+from ..providers.cora import GUIDE_NEEDS_OPT_IN as CORA_GUIDE_NEEDS_OPT_IN
+from ..providers.cora import GUIDE_NEEDS_PLANNER as CORA_GUIDE_NEEDS_PLANNER
+from ..providers.cora import HELP as CORA_HELP
+from ..providers.cora import UNSUPPORTED as CORA_UNSUPPORTED
+from ..providers.cora import classify as classify_cora
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
@@ -199,6 +204,10 @@ def _point(value):
     return {"x": float(x), "y": float(y)}
 
 
+def _cora(spec: str | None) -> bool:
+    return (spec or "").partition(":")[0].strip().lower() == "cora"
+
+
 def log(line: str) -> None:
     """One line on stderr: the app keeps the brain's stderr as brain.log.
     Typed values print as their length and kind only."""
@@ -296,6 +305,8 @@ class Session:
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
+        self.guide_endpoint = None
+        self.audio_generation = 0
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
@@ -501,6 +512,24 @@ class Session:
         self.consent = self.drive_consent(data.get("drive_consent"))
         self.mode = data.get("mode", "dry-run")
         self.validate_mode(self.mode)
+        # A client's selection can only narrow this brain's configuration.
+        # Never change the Hub's shared config or accept a URL as a routing override.
+        guide = (self.cfg.guide_provider or "").strip()
+        endpoint = egress.guide_endpoint(guide, self.cfg) if guide else ""
+        negotiated = "guide_provider" in data or "guide_endpoint" in data
+        if negotiated:
+            selected = data.get("guide_provider")
+            if not _cora(self.cfg.provider) or not isinstance(selected, str):
+                raise ValueError("CORA Guide needs the CORA command provider")
+            if not selected:
+                guide, endpoint = "", ""
+                self.cfg = replace(self.cfg, guide_provider="", guide_remote_opt_in=False)
+            if (
+                selected != guide or endpoint is None or data.get("guide_endpoint") != endpoint
+                or (guide and not egress.is_local("provider", guide, self.cfg) and not self.cfg.guide_remote_opt_in)
+            ):
+                raise ValueError("Guide destination or permission does not match")
+            self.guide_endpoint = endpoint
         if data.get("displays"):
             self.display = data["displays"][0]["id"]
         self.displays = {d["id"]: d for d in displays if isinstance(d, dict) and type(d.get("id")) is int}
@@ -532,6 +561,8 @@ class Session:
             brain="freefall/0.2",
             provider=self.cfg.provider,
             decider=self.cfg.decider,
+            **({"guide_provider": guide} if negotiated or guide else {}),
+            **({"guide_endpoint": endpoint} if negotiated else {}),
             # The app names every company these send data to in its disclosure,
             # including for a brain it did not start (public #1250).
             stt=self.cfg.stt,
@@ -711,7 +742,12 @@ class Session:
         tags dropped, a stop word stops, anything else is the user's task)."""
         await self.listen(b"", transcript=text)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None):
+    async def listen(self, pcm, early=None, transcript: str | None = None, *, utterance_id=None):
+        generation = self.audio_generation
+        async def fallback(short, detail):
+            if generation == self.audio_generation:
+                await self.audio_error(short, detail, fallback=True, utterance_id=utterance_id)
+
         try:
             failure = None
             text = transcript
@@ -721,9 +757,13 @@ class Session:
                 text = await early.take()
                 if text is not None and self.telemetry:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
+            if generation != self.audio_generation:
+                return
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
                 text = await self.transcribe(pcm) if heard_speech(pcm, 24000) else ""
+            if generation != self.audio_generation:
+                return  # a recognizer may finish despite cancellation
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
@@ -740,7 +780,7 @@ class Session:
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
-            await self.audio_error(
+            await fallback(
                 _fit(
                     f"No key for {exc.vendor_label} speech. See Settings.",
                     f"No {exc.vendor_label} speech key. See Settings.",
@@ -748,16 +788,14 @@ class Session:
                 ),
                 f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
                 "a speech model on this Mac in Settings > Voice. You can still type.",
-                fallback=True,
             )
         except SpeechOff:
             # public #1220: a local planner sends no voice to a hosted service.
-            await self.audio_error(
+            await fallback(
                 _fit("Pick a speech model in Settings > Voice.", "Voice is off. See Settings."),
                 "Your model runs on this computer, so push to talk does not send your voice to a hosted "
                 "speech service. Pick a speech model on this computer in Settings > Voice, or set stt to "
                 "choose one. Nothing was sent. You can still type.",
-                fallback=True,
             )
         except AudioTooLong as exc:
             # DeepSeek takes 120 s at most: say so instead of failing silently.
@@ -771,22 +809,25 @@ class Session:
             # user has to fix, and keep the (credential-free) reason for brain.log.
             # This brain could not transcribe, so the app may still try its
             # own on-device speech (speech_fallback), as for any refused setting.
-            await self.audio_error(exc.short, exc.detail, fallback=True)
+            await fallback(exc.short, exc.detail)
         except LocalSpeechError as exc:
-            await self.audio_error(_fit(str(exc), "Speech model not ready. See Settings."), exc.detail, fallback=True)
+            await fallback(_fit(str(exc), "Speech model not ready. See Settings."), exc.detail)
         except MissingKey as exc:
             # Speech was recognized; the model has no key. Same code and words
             # as a typed request, so the app can send the user to Settings.
             self.last_error = str(exc)
             await self.emit("error", code="missing_key", message=str(exc))
         except Exception as exc:
+            if generation != self.audio_generation:
+                return
             await self.audio_error(
                 failure or _transcription_error(self.cfg.stt, exc),
                 f"{type(exc).__name__}: {exc}"[:300],
                 fallback=failure is None,  # only when transcription itself failed
+                utterance_id=utterance_id,
             )
 
-    async def audio_error(self, short: str, detail: str, fallback: bool = False) -> None:
+    async def audio_error(self, short: str, detail: str, fallback: bool = False, *, utterance_id=None) -> None:
         """A push-to-talk failure: `short` is the whole line the app's overlay
         shows (at most OVERLAY_CHARS), `detail` the reason, kept for brain.log.
         `fallback`: this computer's speech-to-text could not transcribe the
@@ -794,7 +835,10 @@ class Session:
         (`speech_fallback`, Apple's on-device speech on macOS)."""
         self.last_error = detail
         log(f"push to talk: {short} {redact(detail)}" if detail != short else f"push to talk: {short}")
-        await self.emit("error", code="audio", message=short, **({"speech_fallback": True} if fallback else {}))
+        fields = {"speech_fallback": True} if fallback else {}
+        if fallback and utterance_id is not None:
+            fields["utterance_id"] = utterance_id
+        await self.emit("error", code="audio", message=short, **fields)
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
@@ -835,6 +879,10 @@ class Session:
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.end":
+                utterance_id = d.get("utterance_id")
+                if utterance_id is not None and (not isinstance(utterance_id, str) or not 1 <= len(utterance_id) <= 64):
+                    self.drop_audio()
+                    raise ValueError("invalid utterance id")
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.drop_audio()
@@ -858,7 +906,7 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, utterance_id=utterance_id))
                 self.audio.clear()
             case "input.text.append":
                 replay = d.get("replay", False)
@@ -1183,9 +1231,10 @@ class Session:
             ):
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
         # Instant commands ("scroll down", "next tab", ...) run without a model.
-        # A task re-activated from the list or sent to a named provider is
-        # always planned by the model.
-        if routine is None and key is None and provider is None:
+        # A re-activated CORA task may be an instant command (for example
+        # "open WhatsApp"), so let it match before falling through to start_cora.
+        # A task sent to a named provider is always planned by the model.
+        if routine is None and provider is None and (key is None or _cora(self.cfg.provider)):
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1198,6 +1247,14 @@ class Session:
                     # "type hunter2": the task title holds the value; it is stored as its length.
                     remember_typed(intent.text)
                 return self.start_instant(text, intent, mode, decider, user=user)
+            if _cora(self.cfg.provider):
+                # Instant commands already returned. Help stays local. Unmatched
+                # Guide asks may use an explicitly selected screen-aware planner.
+                return self.start_cora(text, mode, user=user)
+        # Re-activating a CORA task skips the instant/CORA branch above because
+        # `key` is set. Keep Guide on the explicit planner, never the CORA spec.
+        if _cora(self.cfg.provider) and provider is None:
+            return self.start_cora(text, mode, user=user, key=key)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1543,6 +1600,121 @@ class Session:
         await self.publish_tasks()
         await self.label("Listening")
 
+    def guide_planner_spec(self):
+        """The explicit Guide planner, or a refusal reason. Never picks a model."""
+        spec = (getattr(self.cfg, "guide_provider", None) or "").strip()
+        if not spec:
+            return None, CORA_GUIDE_NEEDS_PLANNER, "cora_unsupported"
+        vendor = spec.partition(":")[0].strip().lower()
+        model = spec.partition(":")[2].strip().lower()
+        if vendor == "cora" or (vendor == "fake" and model in ("", "demo", "scripted")):
+            return None, CORA_UNSUPPORTED, "cora_unsupported"
+        if spec_problem(spec):
+            return None, CORA_UNSUPPORTED, "cora_unsupported"
+        endpoint = egress.guide_endpoint(spec, self.cfg)
+        remote = not egress.is_local("provider", spec, self.cfg)
+        if (
+            endpoint is None
+            or (self.guide_endpoint is not None and endpoint != self.guide_endpoint)
+            or (remote and (not self.cfg.guide_remote_opt_in or self.guide_endpoint is None))
+        ):
+            return None, CORA_GUIDE_NEEDS_OPT_IN, "cora_guide_opt_in"
+        return spec, None, None
+
+    def _cora_task(self, text, key):
+        return self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+
+    def start_cora(self, text, mode=None, user=False, key=None):
+        """Help, Guide planning with an explicit provider, or unsupported."""
+        self.mode = mode or self.mode
+        if classify_cora(text) != "help" and self.mode == "guide":
+            spec, why, code = self.guide_planner_spec()
+            if spec:
+                return self.start_cora_guide(text, spec, user=user, key=key)
+            if why and why != CORA_UNSUPPORTED:
+                return self.start_cora_refusal(text, why, code, user=user, key=key)
+        t = self._cora_task(text, key)
+        if user:
+            self.user_tasks.add(t.id)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant="cora")
+        self.stopped.discard(t.id)
+        self.asked.discard(t.id)
+        self.current = t.id
+        self.job = asyncio.create_task(self.run_cora(t, text))
+        return self.describe(t)
+
+    async def run_cora(self, t, text):
+        status = "stopped"
+        try:
+            if classify_cora(text) == "help":
+                await self.emit("say", text=CORA_HELP)
+                self.tasks.note(CORA_HELP, t.id)
+                status = "done"
+            else:
+                self.stopped.add(t.id)
+                self.tasks.note(CORA_UNSUPPORTED, t.id)
+                await self.emit("error", code="cora_unsupported", message=CORA_UNSUPPORTED)
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except Exception as exc:
+            status = "error"
+            await self.task_crashed(t, exc)
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+        return status
+
+    def start_cora_refusal(self, text, message, code, user=False, key=None):
+        t = self._cora_task(text, key)
+        if user:
+            self.user_tasks.add(t.id)
+        self.stopped.discard(t.id)
+        self.asked.discard(t.id)
+        self.current = t.id
+        self.job = asyncio.create_task(self.run_cora_refusal(t, message, code))
+        return self.describe(t)
+
+    async def run_cora_refusal(self, t, message, code):
+        try:
+            self.stopped.add(t.id)
+            self.tasks.note(message, t.id)
+            await self.emit("error", code=code, message=message)
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except Exception as exc:
+            await self.task_crashed(t, exc)
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    def start_cora_guide(self, text, spec, user=False, key=None):
+        """Unmatched Guide ask: plan with the explicit provider, never act."""
+        self.require_key(spec)
+        previous = self.mode
+        self.mode = "guide"
+        try:
+            b = self.brain(spec, planning=True)
+            if self.guide_endpoint and egress.canonical_guide_url(getattr(b.provider, "base_url", None)) != self.guide_endpoint:
+                raise ValueError("Guide provider does not match the approved endpoint")
+        except Exception:
+            self.mode = previous
+            raise
+        t = self._cora_task(text, key)
+        if user:
+            self.user_tasks.add(t.id)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+        self.stopped.discard(t.id)
+        self.asked.discard(t.id)
+        self.current = t.id
+        self.job = asyncio.create_task(self.plan(b, t, None))
+        return self.describe(t)
+
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().
         try:
@@ -1784,6 +1956,7 @@ class Session:
         try:
             cancelled = []
             tools = []
+            self.audio_generation += 1
             self.drop_audio()
             self.audio_overflow = False
             if self.live is not None:

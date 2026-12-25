@@ -114,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // A provider the user never chose is the first model that works here
         // (ModelChoice.firstWorking); the slow checks finish before connecting.
         if CoraProduct.isDesktop {
-            state.useDemoModel()
+            state.useCoraCommands()
             CoraBridge.shared.start(state: state)
             let desktop = CoraDesktopUpdateController(state: state)
             state.openUpdate = { [weak desktop] in desktop?.open() }

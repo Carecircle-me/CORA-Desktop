@@ -6,6 +6,24 @@ import Testing
 /// Push to talk always has a path that works: when the brain's speech paths
 /// fail, Apple's on-device speech transcribes the app's own copy. A fake
 /// recognizer stands in for Apple's; no microphone, no window, no network.
+/// Holds the transcript until the test releases it, so Stop can land first.
+final class DelayedRecognizer: OnDeviceRecognizer {
+    let result: String
+    var started = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    init(result: String) { self.result = result }
+
+    func supportsOnDevice(_ locale: Locale) -> Bool { true }
+    func authorize() async -> Bool { true }
+    func transcribe(_ pcm: Data, locale: Locale) async throws -> String {
+        started = true
+        await withCheckedContinuation { waiter = $0 }
+        return result
+    }
+    func finish() { waiter?.resume(); waiter = nil }
+}
+
 final class FakeRecognizer: OnDeviceRecognizer {
     var onDevice: Bool
     var allowed: Bool
@@ -74,7 +92,7 @@ final class FakeRecognizer: OnDeviceRecognizer {
 
     // MARK: - Through the session
 
-    func session(_ r: FakeRecognizer?) -> (ClientSession, () -> [Envelope], () -> [ErrorEvent]) {
+    func session(_ r: OnDeviceRecognizer?) -> (ClientSession, () -> [Envelope], () -> [ErrorEvent]) {
         var cfg = SessionConfig()
         cfg.mode = .dryRun
         cfg.inputTap = false
@@ -88,9 +106,12 @@ final class FakeRecognizer: OnDeviceRecognizer {
         return (s, { sent }, { errors })
     }
 
-    func audioError(_ s: ClientSession, fallback: Bool?) {
+    func audioError(_ s: ClientSession, fallback: Bool?, id: String? = nil) {
         var data: JSONValue = ["code": .string("audio"), "message": .string("No key for OpenAI speech. See Settings.")]
-        if let fallback { data = ["code": .string("audio"), "message": data["message"]!, "speech_fallback": .bool(fallback)] }
+        if let fallback {
+            data = ["code": .string("audio"), "message": data["message"]!, "speech_fallback": .bool(fallback),
+                    "utterance_id": .string(id ?? s.utteranceID ?? "unknown")]
+        }
         s.handle(Envelope(type: EventType.error, ts: 0, data: data))
     }
 
@@ -145,6 +166,20 @@ final class FakeRecognizer: OnDeviceRecognizer {
         #expect(errors().count == 1)
     }
 
+    @Test func stopWinsOverALateOnDeviceTranscript() async throws {
+        let r = DelayedRecognizer(result: "open safari")
+        let (s, sent, _) = session(r)
+        talk(s)
+        audioError(s, fallback: true)
+        try await waitFor { r.started }
+        s.userStop()
+        r.finish()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(!sent().contains { $0.type == EventType.inputTextAppend },
+                "Stop must drop a transcript that finishes afterwards")
+        #expect(s.stopped)
+    }
+
     @Test func eachPushToTalkStartsAFreshCopy() {
         let (s, _, _) = session(FakeRecognizer())
         talk(s)
@@ -155,5 +190,43 @@ final class FakeRecognizer: OnDeviceRecognizer {
         s.endAudio()
         s.sendAudio(PCMChunker.littleEndian([8]), seq: 4)  // after release (Live streams this way): not kept
         #expect(s.talkPCM == PCMChunker.littleEndian([7]))
+    }
+
+    @Test func oldFailureCannotTakeNewAudioAfterStopAndResume() async throws {
+        let r = FakeRecognizer()
+        let (s, sent, _) = session(r)
+        talk(s)
+        let old = try #require(sent().last?.data["utterance_id"]?.string)
+        s.userStop()
+        #expect(s.talkPCM.isEmpty)
+        s.resumeInput()
+        talk(s)
+        let current = try #require(sent().last?.data["utterance_id"]?.string)
+        #expect(current != old)
+        audioError(s, fallback: true, id: old)
+        #expect(!s.talkPCM.isEmpty)
+        audioError(s, fallback: true, id: current)
+        try await waitFor { sent().contains { $0.type == EventType.inputTextAppend } }
+        #expect(r.heard.count == 1 && sent().filter { $0.type == EventType.inputTextAppend }.count == 1)
+    }
+
+    @Test func stopBeforeRecognizerStartsAndTakeoverDuringRecognitionInvalidateTheWork() async throws {
+        let r = DelayedRecognizer(result: "open safari")
+        let (s, sent, _) = session(r)
+        talk(s)
+        audioError(s, fallback: true)
+        s.userStop()
+        s.resumeInput()
+        await Task.yield()
+        #expect(!r.started)
+        talk(s)
+        audioError(s, fallback: true)
+        try await waitFor { r.started }
+        #expect(r.started)
+        s.userInput(.interrupt)
+        s.resumeInput()
+        r.finish()
+        try await Task.sleep(nanoseconds: 40_000_000)
+        #expect(!sent().contains { $0.type == EventType.inputTextAppend })
     }
 }

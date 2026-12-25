@@ -41,6 +41,13 @@ struct TaskRecord: Identifiable, Codable, Equatable {
 struct PendingText: Equatable, ExpressibleByStringLiteral {
     var text: String
     var replay = false
+    struct Origin: Equatable {
+        let mode: InputMode
+        let generation: UUID
+        var attempt: UUID?
+        let session: ObjectIdentifier?
+    }
+    var origin: Origin?
     init(text: String, replay: Bool = false) {
         self.text = text
         self.replay = replay
@@ -140,7 +147,11 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue, let active = session {
+            guard mode != oldValue else { return }
+            // Live was on before the mode change: remember it so the new session restores it.
+            let resumeLive = live || wantsLive
+            invalidateInput()
+            if let active = session {
                 active.close()
                 session = nil
                 status = .off
@@ -148,17 +159,54 @@ final class AppState: ObservableObject {
                 // The mode is fixed per session, so open a new one now. Waiting
                 // for the next request left the app "Not connected", and
                 // Live, which sends none, streaming its open mic to nothing.
+                if resumeLive { wantsLive = true }
                 connect()
             }
         }
     }
-    @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
+    @Published var brainURL: String {
+        didSet {
+            defaults.set(brainURL, forKey: "brainURL")
+            guard oldValue != brainURL else { return }
+            invalidateInput()
+            connectionAttempt = UUID()
+            session?.close()
+            session = nil
+            status = .off
+        }
+    }
     @Published var provider: String {
         didSet {
             defaults.set(provider, forKey: "provider")
             if !pickingFirstModel { providerPickedForMe = false }  // the user chose: never picked again
         }
     }
+    /// CORA Desktop Guide planner. Empty = Off: unmatched Guide asks stay local.
+    @Published var guidePlanner: String {
+        didSet {
+            defaults.set(guidePlanner, forKey: "guidePlanner")
+            if guidePlanner != oldValue {
+                if guideRemoteOptIn { guideRemoteOptIn = false }
+                else { guideSettingsChanged() }
+            }
+        }
+    }
+    /// Required before a hosted Guide planner may receive the screen.
+    /// Bound to the planner spec, disclosed recipient, and effective endpoint.
+    @Published var guideRemoteOptIn: Bool {
+        didSet {
+            defaults.set(guideRemoteOptIn, forKey: "guideRemoteOptIn")
+            if guideRemoteOptIn {
+                guideRemoteConsentBound = currentGuideRemoteConsentToken
+            } else {
+                guideRemoteConsentBound = ""
+            }
+            defaults.set(guideRemoteConsentBound, forKey: "guideRemoteConsentBound")
+            if guideRemoteOptIn != oldValue { guideSettingsChanged() }
+        }
+    }
+    /// The destination the user opted into. Empty means no bound consent.
+    var guideRemoteConsentBound: String = ""
     @Published var model: String {
         didSet {
             defaults.set(model, forKey: "model")
@@ -449,6 +497,7 @@ final class AppState: ObservableObject {
     /// permission, records nothing, draws nothing on screen and stays silent.
     var quietSessions = false
     var pendingText: [PendingText] = []
+    private var inputGeneration = UUID()
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic: any MicrophoneStreaming
@@ -465,6 +514,7 @@ final class AppState: ObservableObject {
     private let audioWatchLock = NSLock()
     private var stopAudioWatch: (() -> Void)?
     private var audioGeneration = 0
+    private weak var recordingOwner: ClientSession?
     private var audioWarningShowing = false
     static let noAudioWarning = "No microphone audio"
     var confirmStarted: [String: Date] = [:]
@@ -495,6 +545,9 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
+        guidePlanner = d.string(forKey: "guidePlanner") ?? ""
+        guideRemoteConsentBound = d.string(forKey: "guideRemoteConsentBound") ?? ""
+        guideRemoteOptIn = d.bool(forKey: "guideRemoteOptIn")
         if let saved = d.string(forKey: "provider") {
             provider = saved
             model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
@@ -523,11 +576,11 @@ final class AppState: ObservableObject {
             d.set(true, forKey: "providerPickedForMe")
         }
         if CoraProduct.isDesktop {
-            let demoModel = BrainLaunch.provider(named: "Demo").defaultModel
-            provider = "Demo"
-            model = demoModel
-            d.set("Demo", forKey: "provider")
-            d.set(demoModel, forKey: "model")
+            let coraModel = BrainLaunch.provider(named: "CORA").defaultModel
+            provider = "CORA"
+            model = coraModel
+            d.set("CORA", forKey: "provider")
+            d.set(coraModel, forKey: "model")
         }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
@@ -578,6 +631,7 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        dropGuideRemoteOptInIfUnbound()  // leftover opt-in without a matching destination stays off
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -595,7 +649,71 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var guidePlannerSpec: String {
+        let name = guidePlanner.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != "Off" else { return "" }
+        guard let p = BrainLaunch.providers.first(where: { $0.name == name && !$0.scripted && $0.vendor != "cora" })
+        else { return "" }
+        return BrainLaunch.spec(provider: p.name, model: p.defaultModel)
+    }
+    var selectedGuideDestination: GuideDestination? {
+        GuideDestination(spec: guidePlannerSpec, baseURL: { self.brainBaseURL(vendor: $0) })
+    }
+    // A remote brain receives the raw capture even with a local model.
+    // Bind that first hop too. Never put credentials or a query in consent.
+    var guideBrainEndpoint: String? {
+        if BrainLaunch.localEndpoint(brainURL) != nil { return "" }
+        guard brainURL.hasPrefix("wss://"),
+              let url = GuideDestination.canonicalURL("https://" + brainURL.dropFirst(6)) else { return nil }
+        return "wss://" + url.dropFirst(8)
+    }
+    /// True when the selected Guide planner can send the screen off this Mac:
+    /// a hosted company, a self-hosted server that is not loopback, a cloud
+    /// tag, or an address that cannot be read.
+    var guidePlannerIsRemote: Bool {
+        guideBrainEndpoint != "" || BrainLaunch.guidePlannerIsRemote(
+            spec: guidePlannerSpec, baseURL: { self.brainBaseURL(vendor: $0) })
+    }
+    /// Who would receive Guide screens, named the same way as the disclosure.
+    var guidePlannerDestination: String {
+        guard let selected = selectedGuideDestination, let brain = guideBrainEndpoint else { return "unverified destination" }
+        let name = Disclosure.recipient(spec: selected.spec) ?? guidePlanner
+        return (brain.isEmpty ? "" : "\(brain) and ") + "\(name) (\(selected.endpoint))"
+    }
+    var guidePlannerEndpoint: String {
+        selectedGuideDestination?.endpoint ?? ""
+    }
+    var currentGuideRemoteConsentToken: String {
+        BrainLaunch.guideRemoteConsentToken(spec: guidePlannerSpec, destination: guidePlannerDestination,
+                                            endpoint: guidePlannerEndpoint)
+    }
+    /// True only when the saved opt-in still names this planner, recipient, and endpoint.
+    var guideRemoteOptInEffective: Bool {
+        selectedGuideDestination != nil && guideBrainEndpoint != nil &&
+        BrainLaunch.guideRemoteConsentHolds(optedIn: guideRemoteOptIn, bound: guideRemoteConsentBound,
+                                            spec: guidePlannerSpec, destination: guidePlannerDestination,
+                                            endpoint: guidePlannerEndpoint)
+    }
+    var guideSessionDestination: GuideDestination? {
+        guard let brain = guideBrainEndpoint else { return nil }
+        if guidePlanner.isEmpty || (guidePlannerIsRemote && !guideRemoteOptInEffective) {
+            // With Off, a remote brain would itself receive the screen.
+            return brain.isEmpty ? .off : nil
+        }
+        return selectedGuideDestination
+    }
+    func dropGuideRemoteOptInIfUnbound() {
+        guard guideRemoteOptIn, !guideRemoteOptInEffective else { return }
+        guideRemoteOptIn = false
+        guideRemoteConsentBound = ""
+        defaults.set(false, forKey: "guideRemoteOptIn")
+        defaults.set("", forKey: "guideRemoteConsentBound")
+    }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+            + BrainLaunch.guideServeArguments(spec: guidePlannerSpec, remoteOptIn: guideRemoteOptInEffective,
+                                             baseURL: { self.brainBaseURL(vendor: $0) })
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -630,11 +748,20 @@ final class AppState: ObservableObject {
     /// Live is on), OpenAI when its key is saved (speech-to-text and the
     /// safety check), and whoever the connected brain reported it uses.
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+        var specs = brainReportsSpecs
+        if !guidePlannerSpec.isEmpty,
+           !guidePlannerIsRemote || guideRemoteOptInEffective {
+            specs.append(guidePlannerSpec)
+        }
+        var names = Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
-                              brainSpecs: brainReportsSpecs,
+                              brainSpecs: specs,
                               baseURL: { self.brainBaseURL(vendor: $0) })
+        if provider == "CORA", effectiveMode == .guide, let brain = guideBrainEndpoint, !brain.isEmpty {
+            names.append(brain)
+        }
+        return names
     }
 
     /// The indicator names the voice alone (`Disclosure.onlyVoiceLeaves`).
@@ -667,9 +794,10 @@ final class AppState: ObservableObject {
     /// A vendor's custom base URL as the brain will read it (environment, then
     /// its config file); nil for the company's own API. The onboarding key
     /// check sends the key there, as the brain will.
-    func brainBaseURL(vendor: String) -> String? {
-        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+    lazy var resolveBrainBaseURL: (String) -> String? = { [unowned self] vendor in
+        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: self.brainConfigText)
     }
+    func brainBaseURL(vendor: String) -> String? { resolveBrainBaseURL(vendor) }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
@@ -704,8 +832,14 @@ final class AppState: ObservableObject {
 
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
-        guard changed, session != nil else { return }
-        connect()
+        guard changed else { return }
+        // Live should come back on the fresh session after a capture change.
+        let resumeLive = live || wantsLive
+        invalidateInput()
+        if session != nil {
+            if resumeLive { wantsLive = true }
+            connect()
+        }
     }
 
     func acceptDisclosure() {
@@ -741,7 +875,12 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        var accounts = BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        if let extra = BrainLaunch.provider(named: guidePlanner).keyAccount, !accounts.contains(extra),
+           !guidePlanner.isEmpty, (!guidePlannerIsRemote || guideRemoteOptInEffective) {
+            accounts.append(extra)
+        }
+        return accounts
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -799,6 +938,11 @@ final class AppState: ObservableObject {
         reconnectWork = nil
         let attempt = UUID()
         connectionAttempt = attempt
+        // A reconnect replaces the session; keep Live wanted so the new
+        // session restores the microphone stream instead of leaving it off.
+        let resumeLive = live || wantsLive
+        if listening { discardRecording() }
+        if live { endLive(notify: false) }
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
@@ -831,7 +975,13 @@ final class AppState: ObservableObject {
             failPending("The first look needs \(CoraProduct.name) to start its own brain on this Mac (Settings > Brain).")
             return
         }
+        if resumeLive { wantsLive = true }
         status = .connecting
+        // Requests waiting for the initial disclosure have no connection
+        // yet. Once bound they cannot follow a replacement connection.
+        for i in pendingText.indices where pendingText[i].origin?.attempt == nil {
+            pendingText[i].origin?.attempt = attempt
+        }
         guard autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil else {
             brainNote = brain.running ? nil : externalBrainNote  // keys are never pushed to a brain we did not start
             openSession(at: url)
@@ -885,6 +1035,16 @@ final class AppState: ObservableObject {
         guard live else { return }
         endLive(notify: false)
         overlay.model.showError("No brain to talk to: Live is off")
+    }
+
+    private func guideSettingsChanged() {
+        invalidateInput()
+        // Revoke immediately, before the asynchronous child restart.
+        if session?.config.mode == .guide {
+            session?.close()
+            status = .off
+        }
+        brainSettingsChanged()
     }
 
     /// A key or the model changed: restart the brain we started so it picks them up.
@@ -944,7 +1104,7 @@ final class AppState: ObservableObject {
     /// ChatGPT plan restarts through `setUseChatGPTPlan`.
     func chooseModel(_ name: String) {
         if CoraProduct.isDesktop {
-            useDemoModel()
+            useCoraCommands()
             return
         }
         providerPickedForMe = false  // the user chose, even the card the app had picked
@@ -961,6 +1121,7 @@ final class AppState: ObservableObject {
 
     func failPending(_ why: String) {
         pendingText.removeAll()
+        wantsLive = false
         if firstLook {
             firstLookState = .failed(why)
             endFirstLook()
@@ -995,6 +1156,15 @@ final class AppState: ObservableObject {
             cfg.brainURL = url
         }
         cfg.mode = effectiveMode
+        if provider == "CORA", cfg.mode == .guide {
+            guard let expected = guideSessionDestination else {
+                let why = "Guide needs a verified destination and permission to share the screen. Check Settings > Models."
+                status = .unreachable(why)
+                failPending(why)
+                return
+            }
+            cfg.guideDestination = expected
+        }
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
@@ -1006,6 +1176,7 @@ final class AppState: ObservableObject {
         cfg.capture.hidePasswordManagers = hidePasswordManagers
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.drawingsVisible = drawingsVisible
+        cfg.bringOpenedAppsForward = CoraProduct.isDesktop
         overlay.drawing.setVisibleToModel(drawingsVisible)
         cfg.speakLive = liveVoice
         cfg.speech = speechSettings
@@ -1027,22 +1198,37 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        s.events.inputCancelled = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.invalidateInput()
+        }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
+            if self.provider == "CORA", s.config.mode == .guide {
+                guard let expected = self.guideSessionDestination,
+                      s.config.guideDestination == expected, expected.matches(created) else {
+                    s.close()
+                    self.session = nil
+                    let why = "Guide destination changed. Reconnect after checking Settings > Models."
+                    self.status = .unreachable(why)
+                    self.failPending(why)
+                    return
+                }
+            }
             self.status = .connected
             self.brainSession = created.session
-            self.brainReportsVoiceLocal = created.voice_local
+            let brainIsHere = BrainLaunch.localEndpoint(s.config.brainURL.absoluteString) != nil
+            self.brainReportsVoiceLocal = brainIsHere ? created.voice_local : false
             self.brainReportsDecider = created.decider
             // An older brain reports its planner and checker but not `stt`:
             // its speech-to-text is named as unknown unless the voice stays here.
             let reportsJobs = created.provider != nil || created.decider != nil
             let stt = created.voice_local == true
                 ? nil : created.stt ?? (reportsJobs ? Disclosure.unknownSpeechSpec : nil)
-            self.brainReportsSpecs = [created.provider, created.decider, stt].compactMap { $0 }
+            self.brainReportsSpecs = [created.provider, created.decider, stt, created.guide_provider].compactMap { $0 }
             self.brainReportsSpeech = stt
             // The brain speaks of its own computer. Only one on this Mac can
             // say that the screen stays here: a remote one receives the frames.
-            let brainIsHere = BrainLaunch.localEndpoint(s.config.brainURL.absoluteString) != nil
             self.brainReportsScreenLocal = brainIsHere ? created.screen_local : false
             // The brain sends screen, text or audio to a company the user
             // has not accepted (a hand-started brain with a key in its shell,
@@ -1062,16 +1248,22 @@ final class AppState: ObservableObject {
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
-            queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
+            for request in queued {
+                if let origin = request.origin {
+                    guard origin.attempt == self.connectionAttempt, origin.generation == self.inputGeneration,
+                          origin.mode == self.effectiveMode, origin.mode == s.config.mode,
+                          origin.session == nil || origin.session == ObjectIdentifier(s) else { continue }
+                }
+                guard self.session === s, !s.stopped else { break }
+                s.sendText(request.text, replay: request.replay)
+            }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
             }
-            // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
-                s.startLive(provider: LiveProviders.forApp(self.liveProvider))
-            } else if self.live {
-                self.endLive(notify: false)
+            if self.wantsLive {
+                self.wantsLive = false
+                self.setLive(true)
             }
         }
         s.events.disconnected = { [weak self, weak s] why in
@@ -1081,6 +1273,7 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.invalidateInput()
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
@@ -1126,11 +1319,15 @@ final class AppState: ObservableObject {
             suggestMissingPermission(problem)
             return  // the draft stays, so the request can be sent again once it is fixed
         }
-        if let session, status == .connected, disclosureAccepted {
+        if let session, status == .connected, disclosureAccepted, session.config.mode == effectiveMode {
             session.sendText(t, replay: replay)  // also resumes input after a stop
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
-            pendingText.append(PendingText(text: t, replay: replay))
+            var request = PendingText(text: t, replay: replay)
+            request.origin = .init(mode: effectiveMode, generation: inputGeneration,
+                                   attempt: status == .connecting ? connectionAttempt : nil,
+                                   session: status == .connecting ? session.map(ObjectIdentifier.init) : nil)
+            pendingText.append(request)
             if status != .connecting { connect() }
         }
         draft = ""
@@ -1147,9 +1344,21 @@ final class AppState: ObservableObject {
         model = BrainLaunch.provider(named: "Demo").defaultModel
     }
 
+    /// CORA Desktop live commands: instant open/quit plus a clear unsupported answer.
+    func useCoraCommands() {
+        provider = "CORA"
+        model = BrainLaunch.provider(named: "CORA").defaultModel
+    }
+
     /// A safe first run: a dry-run session (nothing is posted to any app) with
     /// the picked model, or the scripted Demo model when no key is set.
     func runDemo() {
+        // CORA understands individual commands. The planner exercise below
+        // would be refused as an unsupported request during setup.
+        if provider == "CORA" {
+            runInstantDemo()
+            return
+        }
         if let missing = missingKey {
             demo = .failed(missing + " Or go back and pick the Demo model.")
             return
@@ -1263,9 +1472,28 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
-        pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        invalidateInput()
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
+    }
+
+    private func invalidateInput() {
+        inputGeneration = UUID()
+        pendingText.removeAll()
+        wantsLive = false
+        if listening { discardRecording() }
+        if live { endLive(notify: false) }
+        session?.cancelTalk()
+    }
+
+    private func discardRecording() {
+        // MicStreamer.stop() flushes its tail synchronously. Disarm first.
+        listening = false
+        endAudioCapture()
+        session?.cancelTalk()
+        mic.stop()
+        overlay.model.setMicLevel(0)
+        overlay.model.set(state: .idle)
     }
 
     /// Ends a first look that did not finish (Stop, a mode change).
@@ -1279,7 +1507,10 @@ final class AppState: ObservableObject {
 
     /// Starts the watchdog for one capture run and wires the mic callbacks to
     /// that run's generation, so a late callback from an earlier run is ignored.
-    private func beginAudioCapture(requiresLive: Bool) {
+    private func beginAudioCapture(session owner: ClientSession, requiresLive: Bool) {
+        recordingOwner = owner
+        let generation = inputGeneration
+        let mode = owner.config.mode
         audioWarningShowing = false
         audioWatchLock.lock()
         audioGeneration &+= 1
@@ -1292,22 +1523,23 @@ final class AppState: ObservableObject {
                 self.overlay.model.setMicLevel(lv)
             }
         }
-        mic.onChunk = { [weak self] c in
-            guard let self else { return }
-            self.audioWatchLock.lock()
-            let current = self.audioGeneration
-            self.audioWatchLock.unlock()
-            guard current == gen else { return }
-            if requiresLive && !self.live { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-            self.noteAudio(gen, at: self.audioClock())
+        mic.onChunk = { [weak self, weak owner] c in
+            let deliver = { [weak self, weak owner] in
+                guard let self, let owner, self.session === owner, !owner.stopped,
+                      self.audioGeneration == gen, self.inputGeneration == generation,
+                      self.effectiveMode == mode, !requiresLive || self.live else { return }
+                self.audioSeq &+= 1
+                owner.sendAudio(c, seq: self.audioSeq)
+                self.noteAudio(gen, at: self.audioClock())
+            }
+            if Thread.isMainThread { deliver() } else { DispatchQueue.main.async(execute: deliver) }
         }
         stopAudioWatch?()
         stopAudioWatch = startAudioWatch { [weak self] in self?.checkMicrophoneAudio() }
     }
 
     private func endAudioCapture() {
+        recordingOwner = nil
         stopAudioWatch?()
         stopAudioWatch = nil
         audioWarningShowing = false
@@ -1315,6 +1547,8 @@ final class AppState: ObservableObject {
         audioGeneration &+= 1
         audioWatch.stop()
         audioWatchLock.unlock()
+        mic.onChunk = nil
+        mic.onLevel = nil
     }
 
     private func noteAudio(_ gen: Int, at t: TimeInterval) {
@@ -1388,8 +1622,8 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
-        if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        if live { return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
@@ -1405,9 +1639,14 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
-        if listening { stopListening() }
+        guard let session, status == .connected, session.config.mode == effectiveMode else {
+            wantsLive = true
+            if status != .connecting { connect() }
+            return
+        }
+        if listening { discardRecording() }
         mic.deviceID = chosenMicrophone
-        beginAudioCapture(requiresLive: true)
+        beginAudioCapture(session: session, requiresLive: true)
         do { try mic.start() } catch {
             endAudioCapture()
             overlay.model.showError("Microphone unavailable")
@@ -1415,7 +1654,7 @@ final class AppState: ObservableObject {
         }
         live = true
         liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
+        session.startLive(provider: LiveProviders.forApp(liveProvider))
         overlay.model.set(state: .listening)
     }
 
@@ -1423,8 +1662,8 @@ final class AppState: ObservableObject {
         guard live else { return }
         live = false
         liveDetail = nil
-        mic.stop()
         endAudioCapture()
+        mic.stop()
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
@@ -1440,27 +1679,38 @@ final class AppState: ObservableObject {
             suggestMissingPermission(problem)
             return
         }
-        if session == nil || status != .connected { connect() }
-        session?.resumeInput()
+        guard let session, status == .connected, session.config.mode == effectiveMode else {
+            if status != .connecting { connect() }
+            overlay.model.showError("Wait for connection, then hold Talk again")
+            return
+        }
+        session.resumeInput()
         mic.deviceID = chosenMicrophone
-        session?.beginTalk()
-        beginAudioCapture(requiresLive: false)
+        session.beginTalk()
+        beginAudioCapture(session: session, requiresLive: false)
         do {
             try mic.start()
             listening = true
             overlay.model.set(state: .listening)
         } catch {
             endAudioCapture()
+            session.cancelTalk()
             overlay.model.showError("Microphone unavailable")
         }
     }
 
     func stopListening() {
         guard listening, !live else { return }
+        guard let session, recordingOwner === session, session.config.mode == effectiveMode, !session.stopped else {
+            discardRecording()
+            return
+        }
         mic.stop()
+        // The mic's stop flushes the tail chunk synchronously through onChunk.
+        // End capture after that, not before, or the generation bump drops the last audio.
         endAudioCapture()
         listening = false
-        session?.endAudio()
+        session.endAudio()
         overlay.model.set(state: .thinking)
     }
 
@@ -1548,8 +1798,9 @@ final class AppState: ObservableObject {
             return
         }
         NSApp.deactivate()
+        let generation = inputGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.session === session else { return }
+            guard let self, self.session === session, self.inputGeneration == generation else { return }
             self.insertPending = session.insertAnswer(answer)
             self.answerNote = self.insertPending ? "Inserting" : "Nothing to insert"
         }

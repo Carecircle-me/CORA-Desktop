@@ -128,6 +128,27 @@ import Testing
         #expect(opens.calls.count == 2)
     }
 
+    @Test func coraCanRevealAnExplicitAppLaunchWithoutEnablingDrive() {
+        let opens = Opens()
+        let e = executor(.background, opens: opens)
+        e.bringOpenedAppsForward = true
+        e.runningPID = { _ in 4242 }
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(e.mode == .background && e.lastPID == 4242 && e.postedCount == 0)
+        #expect(e.execute(.open(target: "downloads"), mapping: nil).ok)
+        #expect(e.execute(.open(target: "https://example.com"), mapping: nil).ok)
+        #expect(opens.calls.map(\.1) == [true, false, false])
+        for mode in [InputMode.guide, .dryRun] {
+            let preview = executor(mode, opens: opens)
+            preview.bringOpenedAppsForward = true
+            _ = preview.execute(.open(target: "Safari"), mapping: nil)
+        }
+        let restricted = executor(.background, target: "FixtureApp", opens: opens)
+        restricted.bringOpenedAppsForward = true
+        #expect(restricted.execute(.open(target: "Safari"), mapping: nil).error == "off_target_app")
+        #expect(opens.calls.count == 3)
+    }
+
     /// Background mode stopped on step 1 with `no_target_app`: `open "Safari"`
     /// opened it without bringing it forward, and the next key had nowhere to
     /// go. The app just opened now receives keys and typing.
