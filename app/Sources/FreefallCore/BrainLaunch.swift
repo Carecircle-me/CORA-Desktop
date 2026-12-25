@@ -56,6 +56,8 @@ public enum BrainLaunch {
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
+        Provider(name: "CORA", vendor: "cora", keyAccount: nil,
+                 defaultModel: "deterministic", keyHint: "Short commands on this Mac: no key, no network"),
     ]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
@@ -284,6 +286,89 @@ public enum BrainLaunch {
         let size = name == local.defaultModel ? " (a 3.3 GB download)" : ""
         return "Ollama on this Mac. No key, no cloud. Install Ollama, then run ollama pull \(name) once in "
             + "Terminal\(size). \(CoraProduct.name) never downloads it for you."
+    }
+
+    /// Guide planner flags for the brain the app starts. Empty until the user
+    /// picks a planner. A planner that can send the screen off this Mac also
+    /// needs `remoteOptIn`; without it nothing is passed.
+    /// Self-hosted vendors are local only when the configured address is
+    /// loopback. A cloud tag, a remote host, or an address that cannot be
+    /// read is remote: the same rule as the brain (`egress.is_local`).
+    private static let selfHostedGuideVendors: Set<String> = [
+        "openai-compatible", "ollama", "lmstudio", "vllm", "nemotron",
+    ]
+    private static let offlineGuideVendors: Set<String> = ["fake", "cora"]
+
+    public static func ollamaCloudTag(_ spec: String) -> Bool {
+        let s = spec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return s.hasSuffix(":cloud") || s.hasSuffix("-cloud")
+    }
+
+    static func defaultSelfHostedURL(_ vendor: String) -> String? {
+        switch vendor {
+        case "ollama": return "http://localhost:11434/v1"
+        case "lmstudio": return "http://localhost:1234/v1"
+        case "vllm", "openai-compatible": return "http://localhost:8000/v1"
+        case "nemotron": return "http://127.0.0.1:8000/v1"
+        default: return nil
+        }
+    }
+
+    public static func guidePlannerIsRemote(
+        spec: String,
+        baseURL: (String) -> String? = { _ in nil }
+    ) -> Bool {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.lowercased() != "off" else { return false }
+        if ollamaCloudTag(trimmed) { return true }
+        let vendor = trimmed.split(separator: ":").first.map { String($0).lowercased() } ?? trimmed.lowercased()
+        if offlineGuideVendors.contains(vendor) { return false }
+        if selfHostedGuideVendors.contains(vendor) {
+            guard let raw = GuideDestination.canonicalURL(baseURL(vendor) ?? defaultSelfHostedURL(vendor) ?? ""),
+                  let host = URL(string: raw)?.host, !host.isEmpty else { return true }
+            return !Disclosure.isLoopback(host: host)
+        }
+        return true
+    }
+
+    /// Consent for sending Guide screens off this Mac is bound to the planner
+    /// spec, the disclosed recipient, and the effective endpoint.
+    public static func guideRemoteConsentToken(spec: String, destination: String, endpoint: String) -> String {
+        [spec, destination, endpoint].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: "\n")
+    }
+
+    public static func guideRemoteConsentHolds(
+        optedIn: Bool, bound: String, spec: String, destination: String, endpoint: String
+    ) -> Bool {
+        optedIn && !bound.isEmpty
+            && bound == guideRemoteConsentToken(spec: spec, destination: destination, endpoint: endpoint)
+    }
+
+    /// Settings > Models key list. CORA Desktop only offers the selected Guide
+    /// planner's key, never an unrelated account.
+    public static func settingsKeyAccounts(desktop: Bool, guidePlanner: String) -> [String] {
+        guard desktop else { return keyAccounts }
+        guard let account = providers.first(where: { $0.name == guidePlanner })?.keyAccount
+        else { return [] }
+        return [account]
+    }
+
+    public static func settingsKeyAccount(desktop: Bool, guidePlanner: String, selected: String) -> String? {
+        desktop ? settingsKeyAccounts(desktop: true, guidePlanner: guidePlanner).first : selected
+    }
+
+    public static func guideServeArguments(
+        spec: String,
+        remoteOptIn: Bool,
+        baseURL: (String) -> String? = { _ in nil }
+    ) -> [String] {
+        // Always name the Guide planner, including empty. Omitting the flags
+        // would leave a planner from the config file or environment in place.
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remote = !trimmed.isEmpty && guidePlannerIsRemote(spec: trimmed, baseURL: baseURL)
+        var out = ["--guide-provider", trimmed]
+        out.append(remote && remoteOptIn ? "--guide-remote-opt-in" : "--no-guide-remote-opt-in")
+        return out
     }
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".

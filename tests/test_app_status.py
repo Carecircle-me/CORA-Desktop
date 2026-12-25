@@ -50,13 +50,17 @@ def test_all_allowed_reports_ok_and_no_fix(tmp_path):
     assert any("Talk shortcut" in line and line.endswith("ok") for line in lines)
 
 
-def test_missing_grants_name_freefall_not_the_terminal():
+@pytest.mark.parametrize(
+    "mac,page",
+    [((27, 2), "Device Control and Data Access"), ((27, 3), "System & App Protection Override")],
+)
+def test_missing_grants_name_freefall_not_the_terminal(mac, page):
     s = status(screen_recording=False, accessibility=False, microphone="denied")
-    lines, fixes = app_status.report(s, None, now=NOW)
+    lines, fixes = app_status.report(s, None, now=NOW, mac=mac)
     text = "\n".join(fixes)
     assert len(fixes) == 3
     assert "Screen Recording is off for Freefall" in text
-    assert "Accessibility is off for Freefall" in text and "System & App Protection Override" in text
+    assert "Accessibility is off for Freefall" in text and page in text
     assert "the microphone is off for Freefall" in text
     assert text.count("turn on Freefall (not this terminal)") == 2
     assert "MISSING" in "\n".join(lines) and "DENIED" in "\n".join(lines)

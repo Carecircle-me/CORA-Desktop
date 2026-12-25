@@ -26,7 +26,12 @@ def _demo_script(frame: Frame | None = None) -> str:
 
 
 DEMO_SCRIPT = _demo_script()
-SCRIPTS = {"demo": DEMO_SCRIPT}
+GUIDE_SCRIPT = (
+    'say "The Search field is at the top."\n'
+    'point 40 18 "Search"\n'
+    'done "pointed at Search"\n'
+)
+SCRIPTS = {"demo": DEMO_SCRIPT, "guide": GUIDE_SCRIPT}
 
 
 def unreliable(text: str, chunk: int, seed: int, restart_after: int | None = None) -> list[Delta]:

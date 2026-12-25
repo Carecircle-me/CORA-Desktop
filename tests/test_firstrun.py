@@ -371,6 +371,144 @@ def test_instant_open_acts_in_background_with_demo():
     asyncio.run(run())
 
 
+def test_cora_commands_are_offline_and_ready_without_a_planner(monkeypatch):
+    from freefall.cli import _config_from_args
+    from freefall.safety.egress import screen_stays_local
+
+    _clear_keys(monkeypatch)
+    args = build_parser().parse_args(["serve", "--app-provider", "cora:deterministic"])
+    cfg = _config_from_args(args)
+    assert cfg.provider == "cora:deterministic"
+    assert screen_stays_local(cfg)
+    assert not any("fail" in note for note in serve_notes(cfg))
+
+
+@pytest.mark.parametrize("spoken", [False, True])
+def test_cora_commands_answer_help_and_refuse_unknown_work_without_demo_input(spoken):
+    async def run():
+        async with _session(Config(provider="cora:deterministic", decider="local"), "background") as (ws, s):
+            for text, expected in [
+                ("Hey CORA, what can you do?", "done"),
+                ("Open WhatsApp and send a message", "stopped"),
+                ("Can you open WhatsApp?", "done"),
+            ]:
+                await _send(ws, "input.text.append", text=text, spoken=spoken)
+                replies, lines = [], []
+                async with asyncio.timeout(5):
+                    while True:
+                        ev = json.loads(await ws.recv())
+                        d = ev["data"]
+                        if ev["type"] == "computer.commands":
+                            for cmd in d["cmds"]:
+                                lines.append((cmd["line"], cmd["mode"]))
+                                await _send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
+                        elif ev["type"] == "say":
+                            replies.append(d["text"])
+                        elif ev["type"] == "error":
+                            assert d["code"] == "cora_unsupported", d
+                            replies.append(d["message"])
+                        elif ev["type"] == "task.updated" and d["title"] == text and d["state"] in ("done", "stopped"):
+                            assert d["state"] == expected
+                            break
+                if text.startswith("Can"):
+                    assert lines == [('open "WhatsApp"', "background")]
+                else:
+                    assert not lines
+                    assert "open" in " ".join(replies).lower()
+                assert s.mode == "background"
+
+    asyncio.run(run())
+
+
+async def _collect_task(ws, title, timeout=8):
+    said, lines, errors = [], [], []
+    async with asyncio.timeout(timeout):
+        while True:
+            ev = json.loads(await ws.recv())
+            d = ev["data"]
+            if ev["type"] == "computer.commands":
+                for cmd in d["cmds"]:
+                    lines.append((cmd["line"], cmd["mode"]))
+                    await _send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
+            elif ev["type"] == "confirm.request":
+                await _send(ws, "confirm.reply", confirm_id=d["confirm_id"], approved=True)
+            elif ev["type"] == "say":
+                said.append(d["text"])
+            elif ev["type"] == "error":
+                errors.append(d)
+            elif ev["type"] == "task.updated" and d.get("title") == title and d.get("state") in ("done", "stopped"):
+                return dict(state=d["state"], said=said, lines=lines, errors=errors)
+
+
+@pytest.mark.parametrize("mode", ["drive", "background", "dry-run"])
+def test_cora_quit_calculator_uses_session_mode(mode):
+    async def run():
+        async with _session(Config(provider="cora:deterministic", decider="local"), mode) as (ws, s):
+            await _send(ws, "input.text.append", text="Quit Calculator")
+            result = await _collect_task(ws, "Quit Calculator")
+            assert result["lines"] == [('open "Calculator"', mode), ("press cmd+q", mode)]
+            assert not any("dry run" in text.lower() for text in result["said"])
+            assert result["state"] == "done"
+            assert s.mode == mode
+
+    asyncio.run(run())
+
+
+def test_cora_quit_in_guide_does_not_act():
+    async def run():
+        hub = Hub(Config(provider="cora:deterministic", decider="local"), owner_token=APP_OWNER_TOKEN)
+        with socket_dir() as tmp:
+            async with ws_connection(hub.websocket, tmp + "/ws") as ws:
+                await _send(
+                    ws,
+                    "session.create",
+                    mode="guide",
+                    modes=["dry-run", "guide"],
+                    **owner_fields(),
+                )
+                await ws.send(_frame())
+                async with asyncio.timeout(5):
+                    while not hub.sessions:
+                        await asyncio.sleep(0.01)
+                await _send(ws, "input.text.append", text="Quit Calculator")
+                result = await _collect_task(ws, "Quit Calculator")
+                assert result["state"] == "stopped"
+                assert all(mode == "guide" for _, mode in result["lines"])
+                assert not any("dry run" in (e.get("message") or "").lower() for e in result["errors"])
+                assert any(e.get("code") == "instant" for e in result["errors"])
+
+    asyncio.run(run())
+
+
+def test_cora_live_unmatched_is_unsupported_not_demo_dry_run():
+    async def run():
+        async with _session(Config(provider="cora:deterministic", decider="local"), "drive") as (ws, s):
+            await _send(ws, "input.text.append", text="Open Calculator")
+            opened = await _collect_task(ws, "Open Calculator")
+            assert opened["lines"] == [('open "Calculator"', "drive")]
+            await _send(ws, "input.text.append", text="Quit Calculator please do my taxes")
+            refused = await _collect_task(ws, "Quit Calculator please do my taxes")
+            assert refused["state"] == "stopped"
+            assert refused["lines"] == []
+            assert refused["errors"] and refused["errors"][0]["code"] == "cora_unsupported"
+            assert "dry run" not in refused["errors"][0]["message"].lower()
+            assert s.mode == "drive"
+
+    asyncio.run(run())
+
+
+def test_demo_unmatched_live_text_still_dry_runs():
+    async def run():
+        async with _session(Config(provider="fake:demo", decider="local"), "drive") as (ws, s):
+            await _send(ws, "input.text.append", text="do a cartwheel")
+            result = await _collect_task(ws, "do a cartwheel")
+            assert any("dry run" in text.lower() for text in result["said"])
+            assert all(mode == "dry-run" for _, mode in result["lines"])
+            assert s.mode == "drive"
+
+    asyncio.run(run())
+
+
 def test_per_task_scripted_provider_refused_outside_dry_run():
     async def run():
         async with _session(Config(provider="openrouter:some/model", decider="local"), "background") as (ws, s):

@@ -30,6 +30,33 @@ struct BrainReportedRecipientsTests {
         return (state, s, { disclosed })
     }
 
+    @Test func localCoraConnectsAndDeliversTheQueuedCommand() {
+        let (state, session, disclosed) = connected(SessionCreated(
+            session: "s-cora", provider: "cora:deterministic", decider: "local",
+            stt: "parakeet:v3", voice_local: true), provider: "CORA", model: "deterministic")
+        #expect(state.shownRecipients.isEmpty)
+        #expect(disclosed() == 0 && state.session === session)
+        #expect(state.status == .connected && state.pendingText.isEmpty)
+    }
+
+    @Test func aBrainThatReportsARemoteGuidePlannerAsksBeforeSending() {
+        let (state, _, disclosed) = connected(SessionCreated(
+            session: "s-guide", provider: "cora:deterministic", decider: "local",
+            stt: "parakeet:v3", voice_local: true, guide_provider: "openai:gpt-6-luna"),
+            provider: "CORA", model: "deterministic")
+        #expect(state.shownRecipients == ["OpenAI"])
+        #expect(disclosed() == 1 && state.session == nil)
+    }
+
+    @Test func coraStillAsksBeforeUsingAHostedChecker() {
+        let (state, _, disclosed) = connected(SessionCreated(
+            session: "s-check", provider: "cora:deterministic", decider: "openai:gpt-6-luna",
+            stt: "off", voice_local: true), provider: "CORA", model: "deterministic")
+        #expect(state.shownRecipients == ["OpenAI"])
+        #expect(disclosed() == 1 && state.session == nil)
+        #expect(state.pendingText == ["open Notes"])
+    }
+
     @Test func aBrainUsingOpenAIClosesAndAsks() {
         let (state, _, disclosed) = connected(SessionCreated(
             session: "s-hand", provider: "ollama:qwen2.5vl:7b", decider: "openai:gpt-6-luna",

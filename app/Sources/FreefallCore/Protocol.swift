@@ -119,6 +119,8 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     /// Optional features this client implements: "ax.query", "live", "voice.out",
     /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames).
     public var capabilities: [String]?
+    public var guide_provider: String?
+    public var guide_endpoint: String?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
                 capture: CaptureMode = .defaultMode, confirmations: Bool = true,
@@ -490,6 +492,9 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     /// Outside Live, no frame or app text leaves this Mac (egress.py
     /// screen_stays_local). Absent from older brains.
     public var screen_local: Bool? = nil
+    /// Empty values acknowledge explicit Off. Absent on older brains.
+    public var guide_provider: String? = nil
+    public var guide_endpoint: String? = nil
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
     public var owner_proof: String? = nil
@@ -701,6 +706,7 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
     /// Push to talk only: the brain could not transcribe the recording, so the
     /// app may transcribe its own copy on device (docs/PROTOCOL.md).
     public var speech_fallback: Bool?
+    public var utterance_id: String?
 
     public init(code: String, message: String, speech_fallback: Bool? = nil) {
         self.code = code

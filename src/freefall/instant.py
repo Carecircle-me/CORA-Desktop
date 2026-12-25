@@ -1,6 +1,9 @@
 """Instant commands: a small English grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
+    launch <app>               -> open "<name>"
+    quit|exit|close <app>      -> open "<name>" then the quit chord (cmd+q / ctrl+q)
+    close window|close tab     -> press cmd+w (ctrl+w off macOS)
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     scroll down a [full] page | page down | scroll up 2 pages | half a page
                                -> scroll X Y 0 DY   (a page is 85% of the frame height)
@@ -54,14 +57,21 @@ _TASKY = re.compile(
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 _POLITE = re.compile(
-    r"^(?:(?:uh+|um+|er+|ah+)[,\s]+|please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|"
-    r"hey\s+cora(?:\s+desktop)?[,\s]+|cora(?:\s+desktop)?[,\s]+|hey[,\s]+|"
+    r"^(?:(?:uh+|um+|er+|ah+)[,\s]+|please\s+|hey\s+freefall[,\s.]+|freefall[,\s.]+|"
+    r"hey\s+cora(?:\s+desktop)?[,\s.]+|cora(?:\s+desktop)?[,\s.]+|hey[,\s.]+|"
     r"can you\s+|could you\s+|would you\s+)+",
     re.I,
 )
+_APP_ALIASES = {
+    "whatsapp": "WhatsApp",
+    "whats app": "WhatsApp",
+    "what's app": "WhatsApp",
+    "what is app": "WhatsApp",
+}
+_CLOSE_WORDS = frozenset({"window", "tab", "this window", "this tab", "the window", "the tab"})
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
-_PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
+_PLEASE_SUFFIX = re.compile(r"\splease[.!?]*$", re.I)
 _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
@@ -149,6 +159,40 @@ def is_browser(app: str | None) -> bool:
     return name in _BROWSER_NAMES or bool(_BROWSER_FAMILY.match(name))
 
 
+def _quit_keys(platform: str | None) -> tuple[str, ...]:
+    return ("cmd", "q") if resolve_platform(platform) == "macos" else ("control", "q")
+
+
+def _close_keys(platform: str | None) -> tuple[str, ...]:
+    return ("cmd", "w") if resolve_platform(platform) == "macos" else ("control", "w")
+
+
+def _app_or_folder_name(rest: str, *, folder: bool) -> str | None:
+    name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
+    # Dictation can put multiple spaces between "Whats" and "App". Only
+    # normalize the alias lookup, keeping distinct folder names intact.
+    alias = _APP_ALIASES.get(" ".join(name.lower().split()))
+    if alias:
+        return alias
+    name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
+    alias = _APP_ALIASES.get(" ".join(name.lower().split()))
+    if alias:
+        return alias
+    if folder:
+        name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
+    if (
+        not name
+        or len(name) > MAX_OPEN_CHARS
+        or len(name.split()) > 4
+        or not _OPEN_NAME.match(name)
+        or _ARTICLE.match(name)
+        or _TASKY.search(name)
+        or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
+    ):
+        return None
+    return name
+
+
 def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
     mac = resolve_platform(platform) == "macos"
     if name == "back":
@@ -172,7 +216,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | quit | scroll | press | click | type | repeat
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -240,7 +284,10 @@ def match(
                     link = retry
             if link:
                 return Intent("open", text=link)
-    s = request.replace("’", "'").rstrip(" .!").strip()
+    # Links were handled above. Leave questions for the literal-text checks
+    # on "type", and strip punctuation even when an app name has an apostrophe.
+    punct = " .!" if re.match(r"type\s", request, re.I) else " .!?"
+    s = request.replace("’", "'").rstrip(punct).strip()
     if not s:
         return None
     low = s.lower()
@@ -280,21 +327,20 @@ def match(
             return None
         return Intent("type", text=body)
 
-    if verb == "open" and rest:
-        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
-        name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
-        name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
-        if (
-            not name
-            or len(name) > MAX_OPEN_CHARS
-            or len(name.split()) > 4
-            or not _OPEN_NAME.match(name)
-            or _ARTICLE.match(name)
-            or _TASKY.search(name)
-            or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
-        ):
+    if verb in {"open", "launch"} and rest:
+        name = _app_or_folder_name(rest, folder=verb == "open")
+        if name is None:
             return None
         return Intent("open", text=name)
+
+    if verb in {"quit", "exit", "close"} and rest:
+        close_target = re.sub(r"^(the|my|this)\s+", "", rest, flags=re.I).strip().lower()
+        if close_target in {"window", "tab"} or rest.lower() in _CLOSE_WORDS:
+            return Intent("press", keys=_close_keys(platform))
+        name = _app_or_folder_name(rest, folder=False)
+        if name is None:
+            return None
+        return Intent("quit", text=name, keys=_quit_keys(platform))
 
     m = _SCROLL.match(low)
     if m:
@@ -408,6 +454,10 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         if len(intent.text) > MAX_LINK_CHARS:
             raise InstantError(f"open address exceeds {MAX_LINK_CHARS} characters")
         return ["open " + quote(intent.text)]
+    if k == "quit":
+        if not intent.text or not intent.keys:
+            raise InstantError("quit needs an app name")
+        return ["open " + quote(intent.text), "press " + "+".join(intent.keys)]
     if k == "click":
         if pointer is None:
             raise InstantError(

@@ -61,6 +61,77 @@ private func firstRunState() -> (AppState, () -> [String]) {
     #expect(specs().isEmpty)
 }
 
+@MainActor @Test func coraPracticeUsesASupportedCommandAndStaysInDryRun() {
+    let (state, specs) = firstRunState()
+    state.useCoraCommands()
+    state.consent.accept(state.shownRecipients)
+    state.runDemo()
+    #expect(specs() == ["cora:deterministic"])
+    #expect(state.effectiveMode == .dryRun && state.demoInstant)
+    #expect(state.pendingText == ["scroll down"])
+}
+
+@MainActor @Test func coraDesktopKeepsLocalCommandsAndDoesNotDriftToDemo() {
+    let (state, _) = firstRunState()
+    state.useCoraCommands()
+    #expect(state.provider == "CORA")
+    #expect(state.model == "deterministic")
+    state.useDemoModel()
+    state.useCoraCommands()
+    #expect(state.providerSpec == "cora:deterministic")
+    #expect(state.guidePlanner.isEmpty)
+    #expect(state.brainArguments.contains("--guide-provider"))
+    #expect(state.brainArguments.contains("--no-guide-remote-opt-in"))
+    if let i = state.brainArguments.firstIndex(of: "--guide-provider") {
+        #expect(state.brainArguments[i + 1] == "")
+    }
+}
+
+@MainActor @Test func choosingARemoteGuidePlannerNamesTheCompanyAndNeedsOptIn() {
+    let state = onboardingState()
+    state.useCoraCommands()
+    state.guidePlanner = "OpenAI"
+    state.guideRemoteOptIn = false
+    #expect(state.brainArguments.contains("--guide-provider"))
+    #expect(state.brainArguments.contains("--no-guide-remote-opt-in"))
+    #expect(!state.brainArguments.contains("--guide-remote-opt-in"))
+    state.guideRemoteOptIn = true
+    #expect(state.brainArguments.contains("--guide-provider"))
+    #expect(state.brainArguments.contains("--guide-remote-opt-in"))
+    #expect(state.shownRecipients.contains("OpenAI"))
+}
+
+@MainActor @Test func remoteGuideOptInDoesNotCarryToADifferentHostedPlanner() {
+    let state = onboardingState()
+    state.useCoraCommands()
+    state.guidePlanner = "OpenAI"
+    state.guideRemoteOptIn = true
+    #expect(state.brainArguments.contains("--guide-remote-opt-in"))
+    state.guidePlanner = "Anthropic"
+    #expect(state.guidePlanner == "Anthropic")
+    #expect(!state.brainArguments.contains("--guide-remote-opt-in"),
+            "opt-in is for the disclosed recipient, not a leftover boolean")
+    #expect(state.brainArguments.contains("--no-guide-remote-opt-in"))
+    #expect(!state.shownRecipients.contains("Anthropic"))
+}
+
+@MainActor @Test func remoteGuideOptInDoesNotCarryWhenTheEndpointChanges() {
+    let token = BrainLaunch.guideRemoteConsentToken(
+        spec: "openai-compatible:local", destination: "the OpenAI-compatible server at gpu-box.lan",
+        endpoint: "http://gpu-box.lan:8000/v1")
+    #expect(BrainLaunch.guideRemoteConsentHolds(
+        optedIn: true, bound: token, spec: "openai-compatible:local",
+        destination: "the OpenAI-compatible server at gpu-box.lan",
+        endpoint: "http://gpu-box.lan:8000/v1"))
+    #expect(!BrainLaunch.guideRemoteConsentHolds(
+        optedIn: true, bound: token, spec: "openai-compatible:local",
+        destination: "the OpenAI-compatible server at other-box.lan",
+        endpoint: "http://other-box.lan:8000/v1"))
+    #expect(!BrainLaunch.guideRemoteConsentHolds(
+        optedIn: true, bound: "", spec: "openai:gpt-6-luna",
+        destination: "OpenAI", endpoint: ""))
+}
+
 @MainActor @Test func theFirstLookSessionCapturesNothing() {
     var base = SessionConfig()
     base.captureEnabled = true

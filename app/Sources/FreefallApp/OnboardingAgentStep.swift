@@ -141,14 +141,13 @@ extension OnboardingView {
 
     @ViewBuilder var coraAgentStep: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("CORA Desktop uses CORA for the model. No key is pasted here. Demo stays on until CORA approves a live route.")
+            Text("Try a short command like “open WhatsApp”. CORA Desktop runs these commands on this Mac without a model key.")
                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             Button("Connect this Mac") { CoraBridge.shared.promptPair() }
                 .buttonStyle(OBTextButton(accent: true))
                 .obControl("Connect this Mac", hint: "Type the pairing code from the CORA Desktop page")
             firstLookSection
         }
-        .onAppear { state.useDemoModel() }
     }
 
     @ViewBuilder var agentStep: some View {

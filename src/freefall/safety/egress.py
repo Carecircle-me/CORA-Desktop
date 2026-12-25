@@ -24,6 +24,7 @@ never replaced by another backend.
 
 from __future__ import annotations
 
+import re
 from urllib.parse import urlsplit
 
 from ..config import Config, _is_loopback, split_spec
@@ -31,10 +32,52 @@ from ..config import Config, _is_loopback, split_spec
 # Deciders that never call out: the offline keyword check and the test fake.
 OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
 # Providers that replay a script and send nothing anywhere.
-OFFLINE_PROVIDERS = frozenset({"fake"})
+OFFLINE_PROVIDERS = frozenset({"fake", "cora"})
 # Vendors that talk to a server the user runs: local only when its configured
 # address is loopback (Config.base_url, which the user config sets).
 SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"})
+
+
+def guide_endpoint(spec: str, cfg: Config) -> str | None:
+    """Effective Guide base URL. Compare only the unambiguous URL subset
+    also accepted by GuideDestination in Swift. Never echo a rejected URL.
+    Providers that choose their own upstream (e.g. an external CLI) cannot
+    establish an endpoint through this handshake.
+    """
+    vendor, _ = split_spec(spec)
+    if vendor in OFFLINE_PROVIDERS:
+        return ""
+    if vendor not in SELF_HOSTED | {"openai", "anthropic", "gemini", "openrouter", "deepseek", "vercel"}:
+        return None
+    try:
+        url = cfg.base_url(vendor)
+    except ValueError:
+        return None
+    return canonical_guide_url(url)
+
+
+def canonical_guide_url(url: str) -> str | None:
+    if not isinstance(url, str) or len(url) > 2048:
+        return None
+    match = re.fullmatch(
+        r"(https?)://(\[::1\]|[a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?((?:/[a-zA-Z0-9._~-]+)*)/*", url
+    )
+    if not match:
+        return None
+    scheme, host, port, path = match.groups()
+    host = host.lower()
+    if (port and int(port) > 65535) or any(p in (".", "..") for p in path.split("/")):
+        return None
+    if host != "[::1]":
+        labels = host.split(".")
+        if len(host) > 253 or any(not 1 <= len(s) <= 63 or s.startswith("-") or s.endswith("-") for s in labels):
+            return None
+        if labels[-1].isdigit():
+            if len(labels) != 4 or any(not s.isdigit() or str(int(s)) != s or int(s) > 255 for s in labels):
+                return None
+    if scheme == "http" and not _is_loopback(host):
+        return None
+    return f"{scheme}://{host}{':' + port if port else ''}{path}"
 
 
 def _loopback_server(cfg: Config, vendor: str) -> bool:
@@ -109,6 +152,9 @@ def screen_stays_local(cfg: Config) -> bool:
     It only reports: it changes nothing in `cfg` and no gate reads it."""
     try:
         planners = [s for s in configured("provider", cfg) if isinstance(s, str) and s.strip()]
+        guide = getattr(cfg, "guide_provider", "") or ""
+        if isinstance(guide, str) and guide.strip():
+            planners.append(guide.strip())
         deciders = [s for s in configured("decider", cfg) if isinstance(s, str) and s.strip()]
         return (
             bool(planners)

@@ -64,7 +64,7 @@ extension AppState {
     func keySaved(account: String) {
         AppState.keyPresence.clear()
         if CoraProduct.isDesktop {
-            useDemoModel()
+            useCoraCommands()
             brainSettingsChanged()
             return
         }
