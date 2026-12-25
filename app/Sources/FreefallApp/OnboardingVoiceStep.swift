@@ -73,8 +73,10 @@ extension OnboardingView {
                     if i > 0 { Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 14) }
                     speechRow(m)
                 }
-                Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 14)
-                cloudRow
+                if !CoraProduct.isDesktop {
+                    Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 14)
+                    cloudRow
+                }
             }
             .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(OB.line, lineWidth: 1))
@@ -83,7 +85,12 @@ extension OnboardingView {
     }
 
     var speechNote: String {
-        state.speechModel.isEmpty
+        if CoraProduct.isDesktop {
+            return state.speechModel.isEmpty
+                ? "Download a model below. CORA Desktop keeps speech on this Mac."
+                : "Your voice stays on this Mac, so Live mode stays off."
+        }
+        return state.speechModel.isEmpty
             ? "Nothing downloads until you pick a model. You can continue without one and pick it later in Settings > Voice."
             : "Your voice stays on this Mac, so Live mode stays off. The text of what you say still goes to your model."
     }

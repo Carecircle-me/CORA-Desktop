@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
     /// "Check for Updates…" or turns on the daily check.
     var updates: UpdateController?
+    var desktopUpdates: CoraDesktopUpdateController?
     let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
 
     /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
@@ -94,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)
+            .combineLatest(state.$updateNote, state.$desktopUpdateReady)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -114,6 +116,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if CoraProduct.isDesktop {
             state.useDemoModel()
             CoraBridge.shared.start(state: state)
+            let desktop = CoraDesktopUpdateController(state: state)
+            state.openUpdate = { [weak desktop] in desktop?.open() }
+            state.checkDesktopUpdate = { [weak desktop] in desktop?.check() }
+            desktopUpdates = desktop
+            desktop.start()
             if !state.onboarded { show("onboarding") } else { state.connect() }
         } else if !state.onboarded {
             state.pickFirstModel {}
@@ -337,21 +344,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         let activity = state.menuBarActivity
-        b.image = StatusIcon.image(running: activity.isActive)
+        let update = state.desktopUpdateReady || state.updateNote != nil
+        b.image = StatusIcon.image(running: activity.isActive, update: update)
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
+        let updateWord = update ? ". Update available" : ""
         if state.status == .connected {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
-            b.setAccessibilityLabel("\(CoraProduct.name)\(word). \(state.sendingText)")
+            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk.\(updateWord)"
+            b.setAccessibilityLabel("\(CoraProduct.name)\(word). \(state.sendingText)\(updateWord)")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
             b.imagePosition = .imageOnly
-            b.toolTip = "\(CoraProduct.name): hold \(state.companion.talk.display) to talk. Not sending anything."
-            b.setAccessibilityLabel("\(CoraProduct.name)\(word)")
+            b.toolTip = "\(CoraProduct.name): hold \(state.companion.talk.display) to talk. Not sending anything.\(updateWord)"
+            b.setAccessibilityLabel("\(CoraProduct.name)\(word)\(updateWord)")
         }
     }
 
@@ -392,6 +401,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         settings.target = self
         m.addItem(settings)
         if CoraProduct.isDesktop {
+            let check = NSMenuItem(title: state.desktopUpdateReady ? "Download Update…" : "Check for Updates…",
+                                   action: #selector(checkOrOpenDesktopUpdate), keyEquivalent: "")
+            check.target = self
+            m.addItem(check)
             let connect = NSMenuItem(title: "Connect this Mac…", action: #selector(connectThisMac), keyEquivalent: "")
             connect.target = self
             m.addItem(connect)
@@ -403,6 +416,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc func openSettingsWindow() { show("settings") }
 
     @objc func connectThisMac() { CoraBridge.shared.promptPair() }
+
+    @objc func checkOrOpenDesktopUpdate() {
+        if state.desktopUpdateReady { desktopUpdates?.open() } else { desktopUpdates?.check() }
+    }
 
     /// The app menu's update item follows the update phase (title, progress, enabled).
     func refreshUpdateItem() {
@@ -478,7 +495,7 @@ enum AppWindows {
 
 /// Menu-bar icon: template outline, with an orange dot during tasks or microphone capture.
 enum StatusIcon {
-    static func image(running: Bool) -> NSImage {
+    static func image(running: Bool, update: Bool = false) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let img = NSImage(size: size, flipped: true) { _ in
             let k: CGFloat = 14 / 28
@@ -490,15 +507,20 @@ enum StatusIcon {
                         endAngle: atan2(18.43 - 16, 7.34 - 16) * 180 / .pi, clockwise: false)
             p.close()
             p.lineWidth = 1.4
-            NSColor.black.setStroke()
+            let dark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ((running || update) && dark ? NSColor.white : NSColor.black).setStroke()
             p.stroke()
             if running {
                 NSColor(srgbRed: 1, green: 0.384, blue: 0.2, alpha: 1).setFill()
                 NSBezierPath(ovalIn: NSRect(x: 13, y: 13, width: 4, height: 4)).fill()
             }
+            if update {
+                NSColor(srgbRed: 0.20, green: 0.48, blue: 0.96, alpha: 1).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 13, y: 1, width: 4, height: 4)).fill()
+            }
             return true
         }
-        img.isTemplate = !running
+        img.isTemplate = !running && !update
         return img
     }
 }

@@ -259,10 +259,16 @@ final class AppState: ObservableObject {
     @Published var updateDaily: Bool { didSet { defaults.set(updateDaily, forKey: "updateDailyCheck") } }
     /// Set by the update controller: one line in the popover when the daily check found a release.
     @Published var updateNote: String?
+    /// CORA Desktop: a newer GitHub release is known. Later hides the banner only.
+    @Published var desktopUpdateReady = false
+    /// Settings > About: last CORA Desktop update check, in plain words.
+    @Published var updateCheckStatus: String?
     /// Told after each brain start (updates: two failures in a row offer the previous version).
     var brainHealth: (Bool) -> Void = { _ in }
     /// The popover's "Download…" on the update note (set by the app delegate).
     var openUpdate: () -> Void = {}
+    /// Settings > About > Check for updates (set by the app delegate on CORA Desktop).
+    var checkDesktopUpdate: () -> Void = {}
     /// "Voice stays on this Mac": speech-to-text on a local Whisper server (README: Voice that stays on your Mac).
     @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
     /// Spoken language, ISO 639-1 ("" = detect).
@@ -360,6 +366,12 @@ final class AppState: ObservableObject {
     @Published var speechModel: String {
         didSet {
             guard speechModel != oldValue else { return }
+            // CORA Desktop Demo cannot send voice to a cloud transcriber.
+            // Empty means Cloud in Settings; keep Parakeet on this Mac.
+            if CoraProduct.isDesktop, speechModel.isEmpty {
+                speechModel = LocalSpeechModel.defaultID
+                return
+            }
             defaults.set(speechModel, forKey: "speechModel")
             if !speechModel.isEmpty && live { endLive(notify: true) }
             brainSettingsChanged()
@@ -534,7 +546,8 @@ final class AppState: ObservableObject {
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         var storedSpeech = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
-        if CoraProduct.isDesktop, d.object(forKey: "speechModel") == nil {
+        // Missing or empty (Cloud) both leave CORA Desktop with speech off.
+        if CoraProduct.isDesktop, storedSpeech.isEmpty {
             storedSpeech = LocalSpeechModel.defaultID
             d.set(storedSpeech, forKey: "speechModel")
         }

@@ -9,6 +9,9 @@ final class CoraBridge {
     private var handledSession: String?
     private weak var state: AppState?
     private var pairing = false
+    /// URL typed in the pairing dialog. A second Mac cannot use 127.0.0.1
+    /// of the office computer, so pairing asks for the CORA API address.
+    private var pairingApiUrl: String?
 
     private struct Link: Codable {
         var token: String
@@ -35,8 +38,19 @@ final class CoraBridge {
     }
 
     private func apiBase() -> String {
+        if let pairingApiUrl, !pairingApiUrl.isEmpty { return pairingApiUrl }
         if let env = ProcessInfo.processInfo.environment["CORA_API_URL"], !env.isEmpty { return env.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
         return loadLink()?.apiUrl ?? "http://127.0.0.1:5003"
+    }
+
+    private func normalizedApiUrl(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != nil else { return nil }
+        return trimmed
     }
 
     private func loadLink() -> Link? {
@@ -59,17 +73,24 @@ final class CoraBridge {
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
             alert.messageText = "Connect CORA Desktop"
-            var info = "On the CORA Desktop page, click Connect this Mac, then type the 8-character code here. No model key is entered."
+            var info = "On the CORA Desktop page, click Connect this Mac, then type the 8-character code here. No model key is entered. If this Mac is not the CORA computer, put that computer's API address in the first field."
             if self.loadLink() != nil {
                 info += " This Mac is already connected. Click Later to keep the current connection."
             }
             if let problem, !problem.isEmpty { info = problem + "\n\n" + info }
             alert.informativeText = info
-            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+            let box = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 56))
+            let urlField = NSTextField(frame: NSRect(x: 0, y: 32, width: 280, height: 24))
+            urlField.placeholderString = "CORA API URL"
+            urlField.stringValue = self.apiBase()
+            urlField.isAutomaticTextCompletionEnabled = false
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
             field.placeholderString = "Pairing code"
             field.isAutomaticTextCompletionEnabled = false
             field.contentType = .oneTimeCode
-            alert.accessoryView = field
+            box.addSubview(urlField)
+            box.addSubview(field)
+            alert.accessoryView = box
             alert.window.initialFirstResponder = field
             alert.addButton(withTitle: "Connect")
             alert.addButton(withTitle: "Later")
@@ -77,7 +98,13 @@ final class CoraBridge {
             self.pairing = false
             guard answer == .alertFirstButtonReturn else { return }
             alert.window.makeFirstResponder(nil)
+            urlField.validateEditing()
             field.validateEditing()
+            guard let apiUrl = self.normalizedApiUrl(urlField.stringValue) else {
+                self.promptPair(problem: "Type the CORA API address, like http://127.0.0.1:5003.")
+                return
+            }
+            self.pairingApiUrl = apiUrl
             let code = field.stringValue
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .uppercased()
@@ -115,7 +142,7 @@ final class CoraBridge {
                   let officeId = json["officeId"] as? String else {
                 let problem: String
                 switch status {
-                case 0: problem = "CORA Desktop could not reach the local CORA API on port 5003."
+                case 0: problem = "CORA Desktop could not reach the CORA API at \(self.apiBase())."
                 case 400: problem = "That code was not accepted. Use the 8-character code from the CORA Desktop page."
                 case 404: problem = "That code is wrong, expired, or already used. Click Connect this Mac on the CORA page for a new code."
                 default: problem = "Pairing failed (\(status)). Try a new code from the CORA Desktop page."
@@ -124,6 +151,7 @@ final class CoraBridge {
                 return
             }
             self.saveLink(Link(token: token, officeId: officeId, apiUrl: self.apiBase()))
+            self.pairingApiUrl = nil
             guard self.loadLink()?.token == token else {
                 DispatchQueue.main.async { self.promptPair(problem: "The pairing was accepted, but this Mac could not save the connection.") }
                 return

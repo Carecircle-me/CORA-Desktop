@@ -26,6 +26,9 @@ struct PopoverView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let note = state.updateNote {
+                updateBanner(note)
+            }
             header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
             if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
@@ -40,9 +43,6 @@ struct PopoverView: View {
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
-            }
-            if let note = state.updateNote {
-                updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
             }
             mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
             if maximumHeight != nil {
@@ -152,6 +152,15 @@ struct PopoverView: View {
                 Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
             }
             .accessibilityElement(children: .combine)
+            if state.updateNote != nil || state.desktopUpdateReady {
+                Button(action: { state.openUpdate() }) {
+                    Image(systemName: "arrow.down.circle.fill").font(.system(size: 14)).foregroundStyle(P.sky)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Download the \(CoraProduct.name) update")
+                .help("A newer \(CoraProduct.name) is available")
+            }
             Button(action: openSettings) {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
             }
@@ -218,15 +227,19 @@ struct PopoverView: View {
         }
     }
 
-    /// The opt-in daily check found a newer release: it only tells, the user downloads.
-    func updateNotice(_ note: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Image(systemName: "arrow.down.circle").font(.system(size: 10)).foregroundStyle(P.sky)
-            Text(note).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+    /// Top bar: a newer release is ready. It only tells; the user downloads.
+    func updateBanner(_ note: String) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill").font(.system(size: 13)).foregroundStyle(P.sky)
+            Text(note).font(T.caption).foregroundStyle(P.ink).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button("Download…") { state.openUpdate() }.buttonStyle(LinkButton())
             Button("Later") { state.updateNote = nil }.buttonStyle(LinkButton())
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(P.sky.opacity(0.12))
         .accessibilityElement(children: .contain)
     }
 

@@ -578,9 +578,21 @@ struct SettingsView: View {
                     VStack(alignment: .leading) {
                         Text(CoraProduct.name).font(T.title)
                         Text(CoraProduct.isDesktop
-                             ? "Version \(Freefall.version). CORA is the brain. This app is the hands."
+                             ? "Version \(CoraDesktopUpdate.currentVersion()). CORA is the brain. This app is the hands."
                              : "Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
                     }
+                }
+            }
+            if CoraProduct.isDesktop {
+                Section(header: FormHeader("Updates")) {
+                    HStack {
+                        Button("Check for updates") { state.checkDesktopUpdate() }
+                        if state.desktopUpdateReady {
+                            Button("Download…") { state.openUpdate() }
+                        }
+                    }
+                    Text(state.updateCheckStatus ?? "CORA Desktop checks GitHub when it opens. Nothing downloads until you choose Download.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Section(header: FormHeader("Something not working?")) {

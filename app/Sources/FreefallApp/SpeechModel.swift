@@ -121,7 +121,9 @@ struct SpeechRecognitionSection: View {
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
             Picker("Understand speech with", selection: $state.speechModel) {
-                Text("Cloud").tag("")
+                if !CoraProduct.isDesktop {
+                    Text("Cloud").tag("")
+                }
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
                     Text($0.name + " (on this Mac)").tag($0.id)
                 }
@@ -174,7 +176,12 @@ struct SpeechRecognitionSection: View {
     }
 
     var note: String {
-        state.speechModel.isEmpty
+        if CoraProduct.isDesktop {
+            return state.speechModel.isEmpty
+                ? "Download a model below. CORA Desktop keeps speech on this Mac."
+                : "Used for the talk keys. Your voice stays on this Mac. Live mode stays off while a model here is in use."
+        }
+        return state.speechModel.isEmpty
             ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
             : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
     }
