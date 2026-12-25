@@ -152,14 +152,8 @@ struct PopoverView: View {
                 Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
             }
             .accessibilityElement(children: .combine)
-            if state.updateNote != nil || state.desktopUpdateReady {
-                Button(action: { state.openUpdate() }) {
-                    Image(systemName: "arrow.down.circle.fill").font(.system(size: 14)).foregroundStyle(P.sky)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Update \(CoraProduct.name)")
-                .help("Install the newer \(CoraProduct.name)")
+            if CoraProduct.isDesktop || state.updateNote != nil || state.desktopUpdateReady {
+                updateIcon
             }
             Button(action: openSettings) {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
@@ -375,8 +369,29 @@ struct PopoverView: View {
             Button("History", action: openHistory).buttonStyle(LinkButton())
             Button("Settings", action: openSettings).buttonStyle(LinkButton())
             Spacer()
+            if CoraProduct.isDesktop { updateIcon }
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(LinkButton())
         }
+    }
+
+    /// Always on CORA Desktop. Sky when a newer release is ready; a click
+    /// installs that release, or checks GitHub when this copy is current.
+    var updateIcon: some View {
+        Button(action: tapUpdate) {
+            Image(systemName: state.desktopUpdateReady ? "arrow.down.circle.fill" : "arrow.down.circle")
+                .font(.system(size: 14))
+                .foregroundStyle(state.desktopUpdateReady ? P.sky : P.ink2)
+                .frame(width: 24, height: 24)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(state.desktopUpdateReady ? "Update \(CoraProduct.name)" : "Check for \(CoraProduct.name) updates")
+        .help(state.desktopUpdateReady
+              ? "Install the newer \(CoraProduct.name)"
+              : (state.updateCheckStatus ?? "Check for a newer \(CoraProduct.name)"))
+    }
+
+    func tapUpdate() {
+        if state.desktopUpdateReady { state.openUpdate() } else { state.checkDesktopUpdate() }
     }
 
     func elapsed(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
